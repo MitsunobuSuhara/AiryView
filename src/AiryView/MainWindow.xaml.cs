@@ -197,7 +197,7 @@ public partial class MainWindow : Window
             if (WelcomeIcon.Source == null)
             {
                 // ファイル起動では使わない案内用の画像も読み込まない。
-                var icon = BitmapDecoder.Create(new Uri("pack://application:,,,/Assets/icon.ico"), BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+                var icon = BitmapDecoder.Create(new Uri("pack://application:,,,/Assets/welcome.ico"), BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
                 var frame = icon.Frames.OrderByDescending(frame => frame.PixelWidth).First();
                 WelcomeIcon.Source = frame;
             }

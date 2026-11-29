@@ -266,6 +266,28 @@ public static class DesktopInstaller
         }
     }
     private static string IconLocation(string exe) => System.IO.Path.Combine(System.IO.Path.GetDirectoryName(exe)!, "AiryView.ico") + ",0";
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)]
+    private struct ShellFileInfo
+    {
+        public IntPtr Icon;
+        public int Index;
+        public uint Attributes;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 260)] public string IconFile;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 80)] public string TypeName;
+    }
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode)]
+    private static extern IntPtr SHGetFileInfo(string path, uint attributes, out ShellFileInfo info, uint size, uint flags);
+    [DllImport("shell32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    private static extern void SHUpdateImageW(string iconFile, int iconIndex, uint flags, int systemImageIndex);
+    private static void RefreshShortcutIcon(string path)
+    {
+        const uint iconLocation = 0x1000, systemIconIndex = 0x4000;
+        uint size = (uint)Marshal.SizeOf<ShellFileInfo>();
+        if (SHGetFileInfo(path, 0, out var location, size, iconLocation) != IntPtr.Zero &&
+            !string.IsNullOrEmpty(location.IconFile) &&
+            SHGetFileInfo(path, 0, out var image, size, systemIconIndex) != IntPtr.Zero)
+            SHUpdateImageW(location.IconFile, location.Index, 0, image.Index);
+    }
     private static void CreateShortcut(string folder, string exe, string working)
     {
         Directory.CreateDirectory(folder);
@@ -278,11 +300,14 @@ public static class DesktopInstaller
             dynamic shortcut = shell.CreateShortcut(path); shortcutObject = shortcut;
             if (File.Exists(path) && !string.IsNullOrEmpty((string)shortcut.TargetPath) && !IsOwnInstall((string)shortcut.TargetPath))
                 throw new IOException("既存のAiryViewショートカットが別の場所を指しています。上書きせず停止しました。");
-            shortcut.TargetPath = exe; shortcut.WorkingDirectory = working; shortcut.IconLocation = IconLocation(exe);
+            if (File.Exists(path)) RefreshShortcutIcon(path);
+            shortcut.TargetPath = exe; shortcut.WorkingDirectory = working;
+            shortcut.IconLocation = System.IO.Path.Combine(working, "AiryView-taskbar.ico") + ",0";
             shortcut.Description = "AiryView — 軽量ドキュメントビューア・正確なPDF印刷";
             shortcut.Save();
             NormalizeFileCase(folder, "AiryView.lnk");
             path = System.IO.Path.Combine(folder, "AiryView.lnk");
+            RefreshShortcutIcon(path);
             SHChangeNotify(0x2000, 0x1005, path, IntPtr.Zero);
         }
         finally
