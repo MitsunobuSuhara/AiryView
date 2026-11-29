@@ -4,28 +4,22 @@ Add-Type -AssemblyName System.Drawing
 $taskSource = [Drawing.Bitmap]::new((Join-Path $taskRoot 'assets\icons\AiryView-crane-curved.png'))
 $taskSizes = @(16,24,32,48,64,128,256)
 function New-TaskbarArtwork([Drawing.Bitmap]$source) {
-    # 採用画像の鶴を囲む範囲を使う。各行を円の内幅に合わせ、くちばし・翼・尾を残す。
+    # 1枚の原画を円の内側に配置し、胴から尾の先まで同じ倍率で描く。
     $size = $source.Width
     $art = [Drawing.Bitmap]::new($size,$size)
     $g = [Drawing.Graphics]::FromImage($art)
     $teal = [Drawing.SolidBrush]::new([Drawing.Color]::FromArgb(16,58,69))
+    $bird = [Drawing.TextureBrush]::new($source)
     try {
         $g.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
+        $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+        $bird.TranslateTransform(-27,-31)
+        $bird.ScaleTransform(1.10,1.25)
         $g.FillEllipse($teal,0,0,$size-1,$size-1)
-        $g.InterpolationMode = [Drawing.Drawing2D.InterpolationMode]::HighQualityBilinear
-        $g.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::Half
-        # 528pxの採用画像で測った、翼の先から胴の下までを含む領域。
-        $crop = [Drawing.RectangleF]::new(32,85,431,327)
-        for ($y=0; $y -lt $size; $y++) {
-            $relativeY = 2 * ($y + 0.5) / $size - 1
-            $width = [Math]::Round(($size-3) * [Math]::Sqrt(1 - $relativeY * $relativeY))
-            $row = [Drawing.Rectangle]::new([int](($size-$width)/2),$y,[int]$width,1)
-            $srcY = [single]($crop.Top + $y * $crop.Height / $size)
-            $g.DrawImage($source,$row,$crop.Left,$srcY,$crop.Width,[single]($crop.Height/$size),[Drawing.GraphicsUnit]::Pixel)
-        }
+        $g.FillEllipse($bird,0,0,$size-1,$size-1)
         return $art
     } catch { $art.Dispose(); throw }
-    finally { $teal.Dispose(); $g.Dispose() }
+    finally { $bird.Dispose(); $teal.Dispose(); $g.Dispose() }
 }
 function Write-Icon([Drawing.Bitmap]$artwork, [string]$name) {
     $taskPngs = [Collections.Generic.List[byte[]]]::new()

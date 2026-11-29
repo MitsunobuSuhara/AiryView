@@ -16,6 +16,20 @@ internal static class WelcomeTests
         try
         {
             window.Show();
+            var taskbarIcon = BitmapDecoder.Create(new Uri("pack://application:,,,/Assets/icon.ico"),
+                BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
+            foreach (var frame in taskbarIcon.Frames)
+            {
+                var bitmap = new FormatConvertedBitmap(frame, PixelFormats.Bgra32, null, 0);
+                int width = bitmap.PixelWidth, height = bitmap.PixelHeight;
+                var pixels = new byte[width * height * 4];
+                bitmap.CopyPixels(pixels, width * 4, 0);
+                int lastWhite = -1;
+                for (int i = 0; i < pixels.Length; i += 4)
+                    if (pixels[i + 2] > 160 && pixels[i + 3] > 160) lastWhite = i / (width * 4);
+                Check(lastWhite >= 0 && height - lastWhite - 1 >= Math.Max(1, height / 16),
+                    $"タスクバー用{width}pxの鶴の下に余白がある");
+            }
             foreach (var theme in new[] { AppTheme.Modern, AppTheme.Classic })
             foreach (double width in new[] { 1000.0, 480.0 })
             {
