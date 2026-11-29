@@ -35,3 +35,35 @@ r=PdfReader(comb_out);assert r.get_fields()['cells']['/V']=='1234';assert int(r.
 (root/'must-not-overflow.pdf').unlink(missing_ok=True)
 q=dict(operation='write',source=str(comb),destination=str(root/'must-not-overflow.pdf'),values={'cells':'12345'})
 p=subprocess.run([str(helper)],input=json.dumps(q).encode(),stdout=subprocess.PIPE);assert not json.loads(p.stdout)['ok'];assert not (root/'must-not-overflow.pdf').exists();print('PASS: character-cell fields and maximum length retained')
+
+# Reopen each saved PDF and measure in displayed points from the cropped top left.
+from pypdf.generic import NameObject, NumberObject, RectangleObject
+for rotation in (0, 90, 180, 270):
+    for unit in (1, 2):
+        w = PdfWriter()
+        page = w.add_blank_page(300, 400)
+        page.cropbox = RectangleObject((40, 80, 220, 330))
+        page.rotate(rotation)
+        page[NameObject('/UserUnit')] = NumberObject(unit)
+        src = root / f'crop-{rotation}-{unit}.pdf'
+        dest = src.with_stem(src.stem + '-marked')
+        w.write(src)
+        run('write', src=src, destination=str(dest), text='mark', note='note', x=10, y=20, size=12)
+        saved = PdfReader(dest).pages[0]
+        def display(x, y):
+            u, v = {0: (x-40, 330-y), 90: (y-80, x-40),
+                    180: (220-x, y-80), 270: (330-y, 220-x)}[rotation]
+            return u*unit, v*unit
+        rect = saved['/Annots'][0].get_object()['/Rect']
+        corners = [display(float(x), float(y)) for x in rect[::2] for y in rect[1::2]]
+        expected_x, expected_y = 10*72/25.4, 20*72/25.4
+        assert abs(min(x for x,y in corners)-expected_x) < .01
+        assert abs(min(y for x,y in corners)-expected_y) < .01
+        baselines = []
+        def locate(text, cm, tm, font, size):
+            if 'mark' in text:
+                x, y = tm[4:6]
+                baselines.append(display(x*cm[0]+y*cm[2]+cm[4], x*cm[1]+y*cm[3]+cm[5]))
+        saved.extract_text(visitor_text=locate)
+        assert any(abs(x-expected_x) < .01 and abs(y-expected_y-12) < .01 for x,y in baselines), baselines
+        print(f'PASS: text and note placement for cropped page rotated {rotation}, UserUnit {unit}')

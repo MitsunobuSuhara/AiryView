@@ -77,7 +77,7 @@ public sealed class PdfToolsWindow : Window
         busy = true;
         try
         {
-            var result = await PdfHelper.RunAsync(Request("inspect"));
+            var result = await PdfHelper.RunAsync(Request("inspect"), document);
             foreach (var field in result.GetProperty("fields").EnumerateArray())
             {
                 string name = field.GetProperty("name").GetString()!, kind = field.GetProperty("kind").GetString()!, value = field.GetProperty("value").GetString()!;
@@ -120,21 +120,10 @@ public sealed class PdfToolsWindow : Window
     private async Task Write(Dictionary<string,object?> request, string suffix)
     {
         string? destination = Destination(suffix, request.ContainsKey("values")); if (destination == null) { status.Text = "キャンセルしました。"; return; }
-        string? snapshot = null;
-        try
-        {
-            if (document.Dirty)
-            {
-                snapshot = System.IO.Path.Combine(System.IO.Path.GetTempPath(), "airy-" + Guid.NewGuid().ToString("N") + ".pdf");
-                document.SaveCopy(snapshot, false); request["source"] = snapshot;
-            }
-            if (string.Equals(System.IO.Path.GetFullPath(destination), document.Path, StringComparison.OrdinalIgnoreCase)) throw new IOException("原本とは別の名前を指定してください。");
-            request["destination"] = destination;
-            await PdfHelper.RunAsync(request);
-            status.Text = "保存しました。保存したPDFを新しいタブで開きます。";
-            await open(destination);
-        }
-        finally { if (snapshot != null && File.Exists(snapshot)) File.Delete(snapshot); }
+        request["destination"] = destination;
+        await PdfHelper.RunAsync(request, document);
+        status.Text = "保存しました。保存したPDFを新しいタブで開きます。";
+        await open(destination);
     }
     private async Task SaveFields()
     {
@@ -152,9 +141,9 @@ public sealed class PdfToolsWindow : Window
     {
         if (string.IsNullOrWhiteSpace(freeText.Text + note.Text + bookmark.Text)) { status.Text = "追加する内容を入力してください。"; return; }
         double Number(TextBox box) => double.TryParse(box.Text,NumberStyles.Float,CultureInfo.InvariantCulture,out double n) && double.IsFinite(n) ? n : throw new IOException("位置・サイズは数値で入力してください。");
-        double left = Number(x), top = Number(y), font = Number(size); Size mm = document.SizeMm(page);
-        if (left < 0 || top < 0 || left > mm.Width - 10 || top > mm.Height - 10 || font < 5 || font > 100) throw new IOException("文字の位置をページ内、サイズを5〜100ptで指定してください。");
-        var request = Request("write");request["text"] = freeText.Text;request["note"] = note.Text;request["bookmark"] = bookmark.Text;request["x"] = left;request["y"] = top;request["size"] = font;
+        var request = Request("write");request["text"] = freeText.Text;request["note"] = note.Text;request["bookmark"] = bookmark.Text;
+        if (freeText.Text.Length > 0 || note.Text.Length > 0) { request["x"] = Number(x); request["y"] = Number(y); }
+        if (freeText.Text.Length > 0) request["size"] = Number(size);
         await Write(request,"_記入済み");
     }
     private async Task Search()
@@ -171,7 +160,7 @@ public sealed class PdfToolsWindow : Window
     }
     private async Task Verify()
     {
-        var result = await PdfHelper.RunAsync(Request("verify"));var items = result.GetProperty("signatures").EnumerateArray().ToArray();
+        var result = await PdfHelper.RunAsync(Request("verify"), document);var items = result.GetProperty("signatures").EnumerateArray().ToArray();
         signatureResults.Text = items.Length == 0 ? "電子署名はありません。" : string.Join("\n\n",items.Select(s => s.TryGetProperty("error",out var error) ? "検証できません：" + error.GetString() :
             $"署名：{s.GetProperty("name").GetString()}\n署名対象の改ざん：{(s.GetProperty("intact").GetBoolean() ? "検出なし" : "検出／不一致")}\n署名値：{(s.GetProperty("valid").GetBoolean() ? "一致" : "不一致")}\n証明書の信頼：{(s.GetProperty("trusted").GetBoolean() ? "信頼済み" : "確認できない")}\n署名後の変更：{(s.GetProperty("modifications_ok").ValueKind == JsonValueKind.True ? "許容範囲" : "要確認")}\n対象範囲：{s.GetProperty("coverage").GetString()}\n{s.GetProperty("revocation").GetString()}\n\n{s.GetProperty("details").GetString()}"));
         status.Text = "オフライン検証が完了しました。失効情報の未確認を含めて判断してください。";

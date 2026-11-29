@@ -15,6 +15,9 @@ internal static class TextFileTests
             results.Add("PASS: " + label);
         }
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        Check(MainWindow.DecodeText([0xED, 0x40]).Text == "纊", "WindowsのShift-JIS拡張文字を読み込む");
+        try { MainWindow.DecodeText([0x81]); throw new Exception("不完全なShift-JIS文字を受理"); }
+        catch (IOException) { Check(true, "途中で切れたShift-JIS文字の読み込みを拒否"); }
         foreach (var fixture in new[]
         {
             (Name: "utf8.JSON", Encoding: (Encoding)new UTF8Encoding(false), Text: "{\n  \"名前\": \"日本語\",\n  \"値\": 0\n}\n"),
@@ -34,6 +37,13 @@ internal static class TextFileTests
             Check(editor.IsVisible && !editor.IsReadOnly && editor.Text == fixture.Text, fixture.Name + "を文字編集画面で開く");
             Check(((Button)window.FindName("MarkdownModeButton")).Visibility == Visibility.Collapsed, fixture.Name + "をMarkdownとして扱わない");
             Check(window.SaveTextForTest() && File.ReadAllBytes(path).SequenceEqual(original), fixture.Name + "を保存して引用符・改行・BOM・文字コードを保持");
+            if (fixture.Encoding.CodePage == 932)
+            {
+                editor.AppendText("🌲");
+                Check(!window.SaveTextForTest() && editor.Text.EndsWith("🌲") &&
+                    File.ReadAllBytes(path).SequenceEqual(original), "Shift-JISで表せない文字を保存すると原本と編集内容を保持");
+                editor.Text = fixture.Text;
+            }
             Check(window.SearchTextForTest(fixture.Text.Contains("名前") ? "名前" : "値") == 1, fixture.Name + "で検索を利用できる");
             string edited = fixture.Text.Replace("日本語", "編集後").Replace(":1", ":2");
             editor.Text = edited;
@@ -86,7 +96,26 @@ internal static class TextFileTests
             dropWindow.UpdateLayout();
             Check(dropWindow.TabCountForTest == before + 1 && ((TextBox)dropWindow.FindName("TextEditor")).IsVisible, name + "をドラッグ＆ドロップで開く");
         }
+        string otherPath = System.IO.Path.Combine(folder, "utf8.JSON");
+        byte[] otherBytes = File.ReadAllBytes(otherPath);
+        Check(!dropWindow.SaveTextToPathForTest(otherPath) && File.ReadAllBytes(otherPath).SequenceEqual(otherBytes),
+            "他のタブで開いている保存先の内容を保持");
         dropWindow.Close();
+        var searchWindow = new MainWindow();
+        searchWindow.Show();
+        await searchWindow.NewTextAsync();
+        var body = (TextBox)searchWindow.FindName("TextEditor");
+        body.Text = "apple apple pear";
+        Check(searchWindow.SearchTextForTest("apple") == 2, "本文に2か所一致");
+        ((TextBox)searchWindow.FindName("TextSearchInput")).Text = "pear";
+        var next = ((WrapPanel)searchWindow.FindName("TextSearchBar")).Children.OfType<Button>().Single(b => Equals(b.Content, "次"));
+        next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(body.SelectedText == "pear", "検索語を変更して「次」を押すと新しい語を選択");
+        body.Text = "pear";
+        next.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(body.SelectedText == "pear" && body.SelectionStart == 0, "本文を編集した後も現在の位置で検索");
+        body.Text = "";
+        searchWindow.Close();
         Check(TextFileFormats.OpenFilter.Contains("*.json") && TextFileFormats.OpenFilter.Contains("*.csv"), "開くダイアログでJSON・CSVを選べる");
         File.WriteAllLines("artifacts/text-file-test-results.txt", results);
     }

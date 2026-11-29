@@ -1,6 +1,6 @@
-import io, json, os, sys, tempfile, ssl
+import io, json, math, os, sys, tempfile, ssl
 from pathlib import Path
-from pypdf import PdfReader, PdfWriter
+from pypdf import PdfReader, PdfWriter, Transformation
 from pypdf.generic import NameObject, TextStringObject, NumberObject, BooleanObject, DictionaryObject, ArrayObject, DecodedStreamObject
 from pypdf.annotations import Text
 
@@ -93,6 +93,44 @@ def set_appearance(w, widget, text, field):
     widget[NameObject('/AP')]=DictionaryObject({NameObject('/N'):w._add_object(stream)})
 
 
+def add_page_marks(writer, page_index, request):
+    page = writer.pages[page_index]
+    media, crop = page.mediabox, page.cropbox
+    left, bottom = max(media.left, crop.left), max(media.bottom, crop.bottom)
+    right, top = min(media.right, crop.right), min(media.top, crop.top)
+    unit = float(page.user_unit)
+    if not math.isfinite(unit) or unit <= 0 or right <= left or top <= bottom:
+        raise ValueError('ページの寸法を読み取れません。')
+    width, height = float(right - left) * unit, float(top - bottom) * unit
+    rotation = page.rotation % 360
+    if rotation in (90, 270):
+        width, height = height, width
+    scale = 1 / unit
+    # 表示上の左下を原点とするptを、元のPDFの座標へ戻す。
+    matrices = {0: (scale, 0, 0, scale, left, bottom),
+                90: (0, scale, -scale, 0, right, bottom),
+                180: (-scale, 0, 0, -scale, right, top),
+                270: (0, -scale, scale, 0, left, top)}
+    transform = Transformation(tuple(map(float, matrices[rotation])))
+    pt_per_mm = 72 / 25.4
+    x = float(request.get('x', 30)) * pt_per_mm
+    y = float(request.get('y', 30)) * pt_per_mm
+    if not (0 <= x <= width - 10 * pt_per_mm and 0 <= y <= height - 10 * pt_per_mm):
+        raise ValueError('記入位置をページ内に指定してください。')
+    if request.get('text'):
+        size = float(request.get('size', 12))
+        if not 5 <= size <= 100:
+            raise ValueError('文字サイズを5〜100ptで指定してください。')
+        overlay = japanese_page(request['text'], width, height, size)
+        placement = Transformation().translate(x - 2, 2 - y).transform(transform)
+        page.merge_transformed_page(overlay, placement, expand=False)
+    if request.get('note'):
+        x1, y1 = transform.apply_on((x, height - y))
+        x2, y2 = transform.apply_on((x + 24, height - y - 24))
+        rect = (min(x1, x2), min(y1, y2), max(x1, x2), max(y1, y2))
+        writer.add_annotation(page_index, Text(rect=rect, text=request['note'], flags=4))
+
+
 def write_pdf(q):
     r=reader_for(q)
     fields=field_map(r)
@@ -127,17 +165,8 @@ def write_pdf(q):
     if '/AcroForm' in w._root_object and '/XFA' in w._root_object['/AcroForm']:raise ValueError('XFAフォームは編集できません。')
     page_index=int(q.get('page',0))
     if not 0<=page_index<len(w.pages):raise ValueError('ページ番号が不正です。')
-    if q.get('text'):
-        page=w.pages[page_index];size=float(q.get('size',12));x=float(q.get('x',30))*72/25.4;y=float(q.get('y',30))*72/25.4
-        overlay=japanese_page(q['text'],float(page.mediabox.width),float(page.mediabox.height),size)
-        from pypdf import Transformation
-        # japanese_page draws at (2,H-size-2); move to user's top-left position.
-        page.merge_transformed_page(overlay,Transformation().translate(x-2,-y+2),expand=False)
-    if q.get('note'):
-        page=w.pages[page_index];top=float(page.mediabox.height)
-        x=float(q.get('x',30))*72/25.4;y=top-float(q.get('y',30))*72/25.4
-        annotation=Text(rect=(x,y-24,x+24,y),text=q['note'],flags=4)
-        w.add_annotation(page_index,annotation)
+    if q.get('text') or q.get('note'):
+        add_page_marks(w, page_index, q)
     if q.get('bookmark'):w.add_outline_item(q['bookmark'],page_index)
     if r.is_encrypted:
         # Retain encryption. The recipient opens the edited copy with the supplied password.

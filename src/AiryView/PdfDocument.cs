@@ -14,6 +14,7 @@ public sealed class PdfDocument : IDisposable
     public bool HasSignatures { get; }
     public int Count { get; }
     public bool Dirty { get; private set; }
+    private bool rotationChanged;
     public bool CanPrint { get; }
     public bool CanEdit { get; }
     public bool CanFill { get; }
@@ -91,9 +92,22 @@ public sealed class PdfDocument : IDisposable
         finally { pinned.Free(); }
     }
 
-    public void Rotate(int index,int delta) { CheckPage(index); Call(new { op="rotate",index,delta }); sizes.Remove(index); Dirty=true; }
-    public void ResetRotation(int index) { CheckPage(index); Call(new { op="reset",index }); sizes.Remove(index); Dirty=true; }
+    public void Rotate(int index,int delta) { CheckPage(index); lock (gate) { Call(new { op="rotate",index,delta }); sizes.Remove(index); Dirty=rotationChanged=true; } }
+    public void ResetRotation(int index) { CheckPage(index); lock (gate) { Call(new { op="reset",index }); sizes.Remove(index); Dirty=rotationChanged=true; } }
     private string OutputPath => System.IO.Path.Combine(sandbox.Folder,"output.pdf");
+    internal byte[] ReadForTools()
+    {
+        lock (gate)
+        {
+            ObjectDisposedException.ThrowIf(disposed, this);
+            if (rotationChanged)
+            {
+                Call(new { op = "save" });
+                return PdfSecurityLimits.ReadPdf(OutputPath, sandbox.Folder);
+            }
+            return PdfSecurityLimits.ReadPdf(System.IO.Path.Combine(sandbox.Folder, "input.pdf"), sandbox.Folder);
+        }
+    }
     private void CheckDestination(string destination)
     {
         if(!CanEdit) throw new InvalidOperationException("このPDFは編集が制限されています。");

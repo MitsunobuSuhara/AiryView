@@ -3,7 +3,8 @@ using System.Text.Json;
 namespace AiryView;
 public static class PdfHelper
 {
-    public static async Task<JsonElement> RunAsync(Dictionary<string,object?> request)
+    public static Task<JsonElement> RunAsync(Dictionary<string,object?> request) => RunAsync(request, null);
+    internal static async Task<JsonElement> RunAsync(Dictionary<string,object?> request, PdfDocument? document)
     {
         string helper=System.IO.Path.Combine(AppContext.BaseDirectory,"Helper","airyview-pdf-helper.exe");
         if(!File.Exists(helper)) throw new IOException("PDF編集エンジンがありません。アプリの更新版を登録してください。");
@@ -18,7 +19,8 @@ public static class PdfHelper
         using var sandbox=new PdfSandboxProcess();
         var isolated=new Dictionary<string,object?>(request);
         isolated["source"]=System.IO.Path.Combine(sandbox.Folder,"input.pdf");
-        File.WriteAllBytes((string)isolated["source"]!,PdfSecurityLimits.ReadPdf(source));
+        byte[] input = document == null ? PdfSecurityLimits.ReadPdf(source) : await Task.Run(document.ReadForTools);
+        File.WriteAllBytes((string)isolated["source"]!, input);
         string output=System.IO.Path.Combine(sandbox.Folder,"output.pdf");
         isolated["destination"]=output;
         if(op=="sign")

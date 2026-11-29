@@ -77,6 +77,35 @@ public static class SelfTest
         string txt = System.IO.Path.GetFullPath("artifacts/startup-check.txt");
         string md = System.IO.Path.GetFullPath("artifacts/startup-check.md");
         File.WriteAllText(txt, "直接表示の確認"); File.WriteAllText(md, "# 直接表示の確認");
+        foreach (string path in new[] { pdf, txt, md, png })
+        {
+            var concurrent = new MainWindow(showWelcome: false);
+            concurrent.Show();
+            await Task.WhenAll(concurrent.OpenPathsAsync([path]), concurrent.OpenPathsAsync([path]));
+            Check(concurrent.TabCountForTest == 1, System.IO.Path.GetExtension(path) + "の同時読み込みでタブが1枚");
+            concurrent.Close();
+        }
+        var closing = new MainWindow(showWelcome: false);
+        closing.Show();
+        var pending = closing.OpenPathsAsync([pdf, txt]);
+        closing.Close();
+        await pending;
+        Check(closing.TabCountForTest == 0, "読み込み中に閉じたウィンドウへPDFと後続ファイルを追加しない");
+        string snapshotSource = System.IO.Path.GetFullPath("artifacts/startup-snapshot-source.pdf");
+        string snapshotCopy = System.IO.Path.GetFullPath("artifacts/startup-snapshot-rotated.pdf");
+        string annotated = System.IO.Path.GetFullPath("artifacts/startup-snapshot-note.pdf");
+        File.Copy(pdf, snapshotSource, true);
+        using (var opened = new PdfDocument(snapshotSource))
+        {
+            File.Delete(snapshotSource);
+            Check(opened.ReadForTools().SequenceEqual(File.ReadAllBytes(pdf)), "読み込み後に原本を移動しても署名確認用の元バイト列を保持");
+            opened.Rotate(0, 1);
+            opened.SaveCopy(snapshotCopy);
+            await PdfHelper.RunAsync(new() { ["operation"] = "write", ["source"] = snapshotSource,
+                ["destination"] = annotated, ["note"] = "回転後の付箋" }, opened);
+            using var reopened = new PdfDocument(annotated);
+            Check(!opened.Dirty && reopened.SizeMm(0) == opened.SizeMm(0), "回転を別名保存した後の注釈付きPDFを再読込して向きを確認");
+        }
         await CheckSmoothOpenAsync(pdf, png);
         foreach (string path in new[] { pdf, png, jpg, txt, md })
         foreach (WindowState state in new[] { WindowState.Normal, WindowState.Maximized })
@@ -114,19 +143,19 @@ public static class SelfTest
         {
             var direct = new MainWindow(showWelcome: false);
             var welcome = (FrameworkElement)direct.FindName("Welcome");
-            var crane = (Image)direct.FindName("WelcomeCrane");
+            var icon = (Image)direct.FindName("WelcomeIcon");
             bool welcomeWasShown = false;
             welcome.IsVisibleChanged += (_, _) => welcomeWasShown |= welcome.IsVisible;
             try
             {
-                Check(welcome.Visibility == Visibility.Collapsed && crane.Source == null, "ファイル起動はShow前から案内と専用画像の読込を省く");
+                Check(welcome.Visibility == Visibility.Collapsed && icon.Source == null, "ファイル起動はShow前から案内と専用画像の読込を省く");
                 direct.Show();
                 await direct.OpenPathsAsync(new[] { path });
                 await direct.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ContextIdle);
-                Check(!welcomeWasShown && !welcome.IsVisible && crane.Source == null && direct.TabCountForTest == 1,
+                Check(!welcomeWasShown && !welcome.IsVisible && icon.Source == null && direct.TabCountForTest == 1,
                     System.IO.Path.GetExtension(path) + " は案内画面を一度も挟まず開く");
                 direct.CloseCurrentTabForTest();
-                Check(welcome.Visibility == Visibility.Visible && crane.Source != null, "最後のファイルを閉じると鶴付き案内へ戻る");
+                Check(welcome.Visibility == Visibility.Visible && icon.Source != null, "最後のファイルを閉じるとアイコン付きの開始画面へ戻る");
             }
             finally { direct.Close(); }
         }

@@ -157,6 +157,7 @@ public partial class MainWindow : Window
     internal MainWindow(bool showWelcome)
     {
         InitializeComponent();
+        Title = $"AiryView {typeof(App).Assembly.GetName().Version!.ToString(3)}";
         InitializeTokenCounter();
         toolTips = new ToolTipGuard(this);
         titleBar = WindowTitleBar.Install(this, (DockPanel)Content);
@@ -193,12 +194,12 @@ public partial class MainWindow : Window
         Welcome.Visibility = show ? Visibility.Visible : Visibility.Collapsed;
         if (show)
         {
-            if (WelcomeCrane.Source == null)
+            if (WelcomeIcon.Source == null)
             {
                 // ファイル起動では使わない案内用の画像も読み込まない。
                 var icon = BitmapDecoder.Create(new Uri("pack://application:,,,/Assets/icon.ico"), BitmapCreateOptions.PreservePixelFormat, BitmapCacheOption.OnLoad);
                 var frame = icon.Frames.OrderByDescending(frame => frame.PixelWidth).First();
-                WelcomeCrane.Source = frame;
+                WelcomeIcon.Source = frame;
             }
         }
     }
@@ -313,66 +314,88 @@ public partial class MainWindow : Window
     {
         foreach (string requestedPath in paths)
         {
+            if (windowClosed) return;
             try
             {
                 string path = System.IO.Path.GetFullPath(requestedPath);
                 if (FindOpenTab(path) is { } existing)
                 {
                     await SelectOpenTabAsync(existing);
-                    AddRecentFile(path);
+                    if (!windowClosed) AddRecentFile(path);
                     continue;
                 }
-                string extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
-                if (TextFileFormats.Supports(path))
+                if (pendingOpens.TryGetValue(path, out var pending))
                 {
-                    var loaded = await ReadTextAsync(path);
-                    string text = loaded.Text;
-                    // 文章・データはTextBoxで表示し、Markdownだけ整形表示を先に作る。
-                    bool editable = !TextFileFormats.IsMarkdown(path);
-                    var document = editable ? LightweightTextRenderer.BuildPlain("") : LightweightTextRenderer.Build(text);
-                    var reader = new TextTabState(path, document, text, loaded.Encoding, editable) { FileHash = loaded.Hash };
-                    var readerTab = CreateTab(System.IO.Path.GetFileName(path), path, reader);
-                    opening = true; Tabs.Items.Add(readerTab); Tabs.SelectedItem = readerTab; opening = false;
-                    await RenderCurrent(); AddRecentFile(path); continue;
+                    // エラーの通知は読み込みを開始した側で一度だけ行う。
+                    await pending.ConfigureAwait(ConfigureAwaitOptions.ContinueOnCapturedContext | ConfigureAwaitOptions.SuppressThrowing);
+                    continue;
                 }
-                if (ImageExtensions.Contains(extension))
-                {
-                    if (new FileInfo(path).Length > MaxImageBytes) throw new IOException("画像が大きすぎます（上限256MB）。");
-                    byte[] bytes = await File.ReadAllBytesAsync(path);
-                    BitmapSource bitmap = await DecodeImageAsync(bytes, extension);
-                    if ((long)bitmap.PixelWidth * bitmap.PixelHeight > MaxImagePixels) throw new IOException("画像の画素数が大きすぎます（上限2億画素）。");
-                    if (windowClosed) return;
-                    if (FindOpenTab(path) is { } loadedTab)
-                    {
-                        await SelectOpenTabAsync(loadedTab);
-                        continue;
-                    }
-                    var image = new ImageTabState(path, bitmap) { SvgBytes = extension == ".svg" ? bytes : null };
-                    var imageTab = CreateTab(System.IO.Path.GetFileName(path), path, image);
-                    opening = true; Tabs.Items.Add(imageTab); Tabs.SelectedItem = imageTab; opening = false;
-                    await RenderCurrent(); AddRecentFile(path); continue;
-                }
-                Status.Text = "PDFを読み込んでいます…";
-                PdfDocument doc;
-                string? password = null;
-                while (true)
-                {
-                    try { doc = await Task.Run(() => new PdfDocument(path, password)); break; }
-                    catch (PdfPasswordException)
-                    {
-                        ShowDialogOwner();
-                        password = TextPrompt.Ask(this, "PDFのパスワード", password == null ? "開くためのパスワードを入力してください。" : "パスワードが正しくありません。再入力してください。", true);
-                        if (password == null) return;
-                    }
-                }
-                var state = new TabState(doc);
-                var tab = CreateTab(System.IO.Path.GetFileName(path), path, state);
-                opening = true; Tabs.Items.Add(tab); Tabs.SelectedItem = tab; opening = false;
-                await RenderCurrent();
-                AddRecentFile(path);
+                var load = OpenFileAsync(path);
+                pendingOpens.Add(path, load);
+                try { await load; }
+                finally { pendingOpens.Remove(path); }
             }
-            catch (Exception ex) { Error(ex); Status.Text = "ファイルを開けませんでした。"; }
+            catch (Exception ex)
+            {
+                if (windowClosed) return;
+                Error(ex);
+                Status.Text = "ファイルを開けませんでした。";
+            }
         }
+    }
+    private readonly Dictionary<string, Task> pendingOpens = new(StringComparer.OrdinalIgnoreCase);
+    private async Task OpenFileAsync(string path)
+    {
+        string extension = System.IO.Path.GetExtension(path).ToLowerInvariant();
+        if (TextFileFormats.Supports(path))
+        {
+            var loaded = await ReadTextAsync(path);
+            if (windowClosed) return;
+            string text = loaded.Text;
+            // 文章・データはTextBoxで表示し、Markdownだけ整形表示を先に作る。
+            bool editable = !TextFileFormats.IsMarkdown(path);
+            var document = editable ? LightweightTextRenderer.BuildPlain("") : LightweightTextRenderer.Build(text);
+            var reader = new TextTabState(path, document, text, loaded.Encoding, editable) { FileHash = loaded.Hash };
+            var readerTab = CreateTab(System.IO.Path.GetFileName(path), path, reader);
+            opening = true; Tabs.Items.Add(readerTab); Tabs.SelectedItem = readerTab; opening = false;
+            await RenderCurrent();
+            if (!windowClosed) AddRecentFile(path);
+            return;
+        }
+        if (ImageExtensions.Contains(extension))
+        {
+            if (new FileInfo(path).Length > MaxImageBytes) throw new IOException("画像が大きすぎます（上限256MB）。");
+            byte[] bytes = await File.ReadAllBytesAsync(path);
+            BitmapSource bitmap = await DecodeImageAsync(bytes, extension);
+            if ((long)bitmap.PixelWidth * bitmap.PixelHeight > MaxImagePixels) throw new IOException("画像の画素数が大きすぎます（上限2億画素）。");
+            if (windowClosed) return;
+            var image = new ImageTabState(path, bitmap) { SvgBytes = extension == ".svg" ? bytes : null };
+            var imageTab = CreateTab(System.IO.Path.GetFileName(path), path, image);
+            opening = true; Tabs.Items.Add(imageTab); Tabs.SelectedItem = imageTab; opening = false;
+            await RenderCurrent();
+            if (!windowClosed) AddRecentFile(path);
+            return;
+        }
+        Status.Text = "PDFを読み込んでいます…";
+        PdfDocument doc;
+        string? password = null;
+        while (true)
+        {
+            try { doc = await Task.Run(() => new PdfDocument(path, password)); break; }
+            catch (PdfPasswordException)
+            {
+                if (windowClosed) return;
+                ShowDialogOwner();
+                password = TextPrompt.Ask(this, "PDFのパスワード", password == null ? "開くためのパスワードを入力してください。" : "パスワードが正しくありません。再入力してください。", true);
+                if (password == null) return;
+            }
+        }
+        if (windowClosed) { doc.Dispose(); return; }
+        var state = new TabState(doc);
+        var tab = CreateTab(System.IO.Path.GetFileName(path), path, state);
+        opening = true; Tabs.Items.Add(tab); Tabs.SelectedItem = tab; opening = false;
+        await RenderCurrent();
+        if (!windowClosed) AddRecentFile(path);
     }
     private async Task SelectOpenTabAsync(TabItem tab)
     {
@@ -485,7 +508,9 @@ public partial class MainWindow : Window
             return (decoded.Text, decoded.Encoding, SHA256.HashData(bytes));
         });
     }
-    private static (string Text, Encoding Encoding) DecodeText(byte[] bytes)
+    [DllImport("kernel32.dll")]
+    private static extern int MultiByteToWideChar(uint codePage, uint flags, byte[] bytes, int count, IntPtr output, int capacity);
+    internal static (string Text, Encoding Encoding) DecodeText(byte[] bytes)
     {
         if (bytes.AsSpan().StartsWith(new byte[] { 0xEF, 0xBB, 0xBF })) return (new UTF8Encoding(true, true).GetString(bytes, 3, bytes.Length - 3), new UTF8Encoding(true));
         if (bytes.AsSpan().StartsWith(new byte[] { 0xFF, 0xFE, 0x00, 0x00 })) return (new UTF32Encoding(false, true, true).GetString(bytes, 4, bytes.Length - 4), new UTF32Encoding(false, true));
@@ -495,8 +520,14 @@ public partial class MainWindow : Window
         try { var encoding = new UTF8Encoding(false, true); return (encoding.GetString(bytes), new UTF8Encoding(false)); }
         catch (DecoderFallbackException)
         {
+            // WindowsのCP932拡張文字を許容し、途中で切れた2バイト文字は読み込み時に知らせる。
+            const uint rejectInvalidBytes = 8;
+            if (MultiByteToWideChar(932, rejectInvalidBytes, bytes, bytes.Length, IntPtr.Zero, 0) == 0)
+                throw new IOException("文字コードを読み取れません。UTF-8、UTF-16、UTF-32、Shift-JISの文書を指定してください。");
             Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
-            var encoding = Encoding.GetEncoding(932); return (encoding.GetString(bytes), encoding);
+            var encoding = (Encoding)Encoding.GetEncoding(932).Clone();
+            encoding.EncoderFallback = EncoderFallback.ExceptionFallback;
+            return (encoding.GetString(bytes), encoding);
         }
     }
     private void OpenClick(object sender, RoutedEventArgs e)
@@ -1173,6 +1204,12 @@ public partial class MainWindow : Window
     {
         try
         {
+            string fullDestination = System.IO.Path.GetFullPath(destination);
+            if (pendingOpens.ContainsKey(fullDestination) || FindOpenTab(fullDestination) is { } other && other.Tag != state)
+            {
+                Status.Text = "保存先を別のタブで開いています。別の名前を指定してください。";
+                return false;
+            }
             if (HasExternalTextChange(state, destination) &&
                 MessageBox.Show(this, "このファイルは別のアプリで変更されています。AiryViewの内容で上書きしますか？", "外部で変更されています", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return false;
             string folder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(destination))!;
@@ -1189,12 +1226,18 @@ public partial class MainWindow : Window
             foreach (TabItem tab in Tabs.Items) if (tab.Tag == state) tab.ToolTip = destination;
             Status.Text = $"保存しました: {destination}"; return true;
         }
+        catch (EncoderFallbackException)
+        {
+            Status.Text = "保存できません。このファイルの文字コードで表せない文字が含まれています。";
+            return false;
+        }
         catch (Exception ex) { Error(ex); return false; }
     }
     internal bool SaveTextToPathForTest(string destination) => CurrentText is { CanEdit: true } text && SaveTextToPath(text, destination);
     private void TextEditorChanged(object s, TextChangedEventArgs e)
     {
         if (opening || CurrentText is not { ShowEditor: true, CanEdit: true } state) return;
+        ClearTextSearch();
         state.LiveText = TextEditor.Text;
         state.Dirty = state.LiveText != state.Text; UpdateTextTabTitle(state);
         UpdateTextSmartStatus();
@@ -1340,7 +1383,7 @@ public partial class MainWindow : Window
     private void HelpClick(object s, RoutedEventArgs e)
     {
         MessageBox.Show(this,
-            "AiryView 2.1.46\n\n対応形式：PDF、Markdown、TXT、JPEG、PNG、TIFF、BMP、GIF、ICO、WebP、SVG\nファイルを開く：Ctrl＋O、またはドラッグ＆ドロップ\nページ移動：ホイールで連続スクロール、ページ番号入力、上下のボタン\nPDF・画像の拡大縮小：Ctrl＋ホイール、＋／−、倍率入力、画面幅に合わせる\n画像：回転アイコン、ダブルクリックで100％／画面幅表示\n画像編集：回転・切り抜き・サイズ変更・文字／矢印／線\nPDF書き込み：文字／矢印／線。追加文字は図形として別名保存\nMarkdown：Ctrl＋Shift＋MでPreview／Source編集、SourceはAlt＋Zで折り返し、Ctrl＋Sで保存\nTXT：Alt＋Zで折り返し、Ctrl＋Sで安全に保存、Ctrl＋Fで検索、Ctrl＋Pで印刷\n共通：Ctrl＋Shift＋Tで閉じたタブを復元、Ctrl＋0で100％、Ctrl＋＋／－で倍率変更\nPDF文字の選択：文字をドラッグ、Ctrl＋Cでコピー\n印刷：Ctrl＋P\nPDFの入力・注釈・検索・署名確認：Ctrl＋F\nパスワードはファイルを開く際に入力します。保存・ログには残しません。\n\n新しいPDFの印刷倍率は100%。指定倍率では自動縮小せず、欠けをプレビューで知らせます。\nドライバー側の拡大縮小・Nアップは無効にしてください。\n回転を保存するときは別名保存します。\n\n寸法確認用PDFには縦横100mmの基準線があります。\n会社での印刷は利用者評価で用途上合格（約0.1mmのずれに見えるとの報告）。",
+            $"{Title}\n\n対応形式：PDF、Markdown、TXT、JSON、CSV、LOG（閲覧専用）、JPEG、PNG、TIFF、BMP、GIF、ICO、WebP、SVG\nファイルを開く：Ctrl＋O、またはドラッグ＆ドロップ\nページ移動：ホイールで連続スクロール、ページ番号入力、上下のボタン\nPDF・画像の拡大縮小：Ctrl＋ホイール、＋／−、倍率入力、画面幅に合わせる\n画像：回転アイコン、ダブルクリックで100％／画面幅表示\n画像編集：回転・切り抜き・サイズ変更・文字／矢印／線\nPDF書き込み：文字／矢印／線。追加文字は図形として別名保存\nMarkdown：Ctrl＋Shift＋MでPreview／Source編集、SourceはAlt＋Zで折り返し、Ctrl＋Sで保存\nTXT：Alt＋Zで折り返し、Ctrl＋Sで安全に保存、Ctrl＋Fで検索、Ctrl＋Pで印刷\n共通：Ctrl＋Shift＋Tで閉じたタブを復元、Ctrl＋0で100％、Ctrl＋＋／－で倍率変更\nPDF文字の選択：文字をドラッグ、Ctrl＋Cでコピー\n印刷：Ctrl＋P\nPDFの入力・注釈・検索・署名確認：Ctrl＋F\nパスワードはファイルを開く際に入力します。保存・ログには残しません。\n\n新しいPDFの印刷倍率は100%。指定倍率では自動縮小せず、欠けをプレビューで知らせます。\nドライバー側の拡大縮小・Nアップは無効にしてください。\n回転を保存するときは別名保存します。\n\n寸法確認用PDFには縦横100mmの基準線があります。\n会社での印刷は利用者評価で用途上合格（約0.1mmのずれに見えるとの報告）。",
             "AiryView — 使い方", MessageBoxButton.OK, MessageBoxImage.Information);
     }
     private void ToolsClick(object sender, RoutedEventArgs e)
@@ -1375,6 +1418,7 @@ public partial class MainWindow : Window
         textMatches.Clear(); textEditorMatches.Clear(); textEditorQueryLength = 0; textMatchIndex = -1;
         if (TextSearchCount != null) TextSearchCount.Text = "";
     }
+    private void TextSearchInputChanged(object sender, TextChangedEventArgs e) => ClearTextSearch();
     private void ShowTextSearch()
     {
         if (CurrentText == null) return;
