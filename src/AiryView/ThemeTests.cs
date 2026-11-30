@@ -52,6 +52,36 @@ internal static class ThemeTests
         var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(bitmap));
         using var file = File.Create($"artifacts/theme-tests/{name}.png"); encoder.Save(file);
     }
+    private static async Task CheckButtonHover(Button button, string label, bool primary = false, string chromeName = "Chrome")
+    {
+        button.BringIntoView();
+        button.UpdateLayout();
+        Check(button.IsVisible && button.IsEnabled, label + "が操作できる");
+        var original = System.Windows.Forms.Cursor.Position;
+        var window = Window.GetWindow(button);
+        bool wasTopmost = window?.Topmost ?? false;
+        try
+        {
+            if (window != null) { window.Topmost = true; window.Activate(); }
+            await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var center = button.PointToScreen(new Point(button.ActualWidth / 2, button.ActualHeight / 2));
+            System.Windows.Forms.Cursor.Position = new System.Drawing.Point((int)center.X, (int)center.Y);
+            for (int i = 0; i < 50 && !button.IsMouseOver; i++) await Task.Delay(20);
+            var chrome = (Border)button.Template.FindName(chromeName, button);
+            var text = Descendants<TextBlock>(button).Where(block => !string.IsNullOrWhiteSpace(block.Text)).ToArray();
+            Check(button.IsMouseOver, label + "にマウスを重ねる");
+            Check(text.Length > 0 && text.All(block => Readable(block.Foreground, chrome.Background)),
+                label + "のホバー文字のコントラストが4.5以上");
+            if (primary)
+                Check(ColorOf(chrome.Background) == Resource("AiryAccent") && ColorOf(chrome.BorderBrush) == Resource("AiryOnAccent"),
+                    label + "のホバーは強調色を保ち枠を表示");
+        }
+        finally
+        {
+            System.Windows.Forms.Cursor.Position = original;
+            if (window != null) window.Topmost = wasTopmost;
+        }
+    }
     internal static async Task RunAsync()
     {
         Directory.CreateDirectory("artifacts/theme-tests");
@@ -82,6 +112,9 @@ internal static class ThemeTests
         {
             ThemeManager.Apply(theme); await Task.Delay(350);
             string name = theme.ToString().ToLowerInvariant();
+            main.Activate();
+            var open = Descendants<Button>(main).Single(button => System.Windows.Automation.AutomationProperties.GetName(button) == "Open a file");
+            await CheckButtonHover(open, $"{theme}: 開始画面の「Open a file」");
             var titleBar = (WindowTitleBar)((DockPanel)main.Content).Children[0];
             titleBar.FileMenuButton!.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
             await main.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
@@ -90,6 +123,7 @@ internal static class ThemeTests
                 && ColorOf(fileCard.Background) == Resource("AiryPopupBackground")
                 && Descendants<TextBlock>(titleBar.FileOpenItem!).Any(label => label.Text == "開く" && Readable(label.Foreground, fileCard.Background)),
                 $"{theme}: タイトルバーのファイルメニュー");
+            await CheckButtonHover(titleBar.FileOpenItem!, $"{theme}: ファイルメニューの「開く」", chromeName: "Surface");
             Capture(main, name + "-file-menu", fileCard);
             titleBar.FileMenuPopup.IsOpen = false;
             foreach (var editor in new[] { imageEditor, pdfEditor })
@@ -117,17 +151,37 @@ internal static class ThemeTests
             var shape = imageEditor.ActiveShapeEditor!;
             Check(ColorOf(((Border)shape.PaletteForTest).Background) == Resource("AiryPopupBackground"), $"{theme}: 図形パレット");
             Capture(imageEditor, name + "-shape", shape.PaletteForTest); imageEditor.CancelEdits();
+            imageEditor.StartCropForTest();
+            imageEditor.SetCropSelectionForTest(new Rect(50, 50, 200, 140));
+            await Task.Delay(100);
+            var cropCard = (FrameworkElement)imageEditor.CropPopupContentForTest!;
+            var crop = Descendants<Button>(cropCard).Single(button => Equals(button.Content, "確定"));
+            Check(crop.IsVisible && Equals(crop.Style, Application.Current.Resources["AiryPrimaryButton"]) &&
+                Readable(crop.Foreground, crop.Background), $"{theme}: 切り抜きの「確定」に共通の強調スタイルを適用");
+            Capture(imageEditor, name + "-crop-controls", cropCard);
+            imageEditor.CancelCropForTest();
             Check(ColorOf(print.Background) == Resource("AirySurface"), $"{theme}: 印刷画面");
             var printButton = (Button)print.FindName("PrintButton");
             Check(Descendants<TextBlock>(printButton).All(t => Readable(t.Foreground, printButton.Background)), $"{theme}: 強調ボタンの文字を読める");
+            print.Activate();
+            await CheckButtonHover(printButton, $"{theme}: 印刷ボタン", primary: true);
             Check(ColorOf(((Canvas)print.FindName("Preview")).Background) == Colors.White, $"{theme}: 印刷用紙は白");
             Capture(print, name + "-print"); Capture(tools, name + "-pdf-tools");
+            tools.Activate();
+            var pdfTool = Descendants<Button>(tools).First(button => button.IsVisible && button.IsEnabled && button.Content is string);
+            await CheckButtonHover(pdfTool, $"{theme}: PDF操作の「{pdfTool.Content}」");
             var dialog = SoftConfirmDialog.CreateSave(main, "確認.pdf"); dialog.Show(); await Task.Delay(50);
             Check(ColorOf(((Border)dialog.Content).Background) == Resource("AiryPopupBackground"), $"{theme}: 保存確認");
+            var save = Descendants<Button>(dialog).Single(button => Equals(button.Content, "保存"));
+            save.Focus();
+            await CheckButtonHover(save, $"{theme}: 保存確認の「保存」", primary: true);
             Capture(dialog, name + "-confirm"); dialog.Close();
             var discard = SoftConfirmDialog.CreateDiscard(imageEditor); discard.Show(); await Task.Delay(50);
             Check(!discard.AllowsTransparency && discard.Effect == null && discard.Background is SolidColorBrush,
                 $"{theme}: 破棄確認を不透明な面に鮮明に描画");
+            var back = Descendants<Button>(discard).Single(button => Equals(button.Content, "編集に戻る"));
+            back.Focus();
+            await CheckButtonHover(back, $"{theme}: 編集の破棄確認「編集に戻る」", primary: true);
             Capture(discard, name + "-discard"); discard.Close();
             await main.NewTextAsync();
             var note = (TextBox)main.FindName("TextEditor");

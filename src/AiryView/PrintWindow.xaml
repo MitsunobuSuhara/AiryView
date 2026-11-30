@@ -5,26 +5,9 @@
  <Grid Margin="18">
   <Grid.ColumnDefinitions><ColumnDefinition Width="300"/><ColumnDefinition Width="*"/></Grid.ColumnDefinitions>
   <DockPanel Margin="0,0,18,0">
-   <Button x:Name="PrintButton" DockPanel.Dock="Bottom" Content="この設定で印刷（Ctrl＋Enter）" ToolTip="Ctrl＋Enterで印刷開始" Click="PrintNowClick" Background="{DynamicResource AiryAccent}" IsEnabled="False" Margin="3,12,3,3">
-    <Button.Template>
-     <ControlTemplate TargetType="Button">
-      <Border x:Name="Chrome" CornerRadius="9" Background="{TemplateBinding Background}" BorderBrush="{TemplateBinding BorderBrush}" BorderThickness="2">
-       <ContentPresenter Margin="{TemplateBinding Padding}" HorizontalAlignment="Center" VerticalAlignment="Center" RecognizesAccessKey="True"/>
-      </Border>
-      <ControlTemplate.Triggers>
-       <Trigger Property="IsMouseOver" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AiryOnAccent}"/></Trigger>
-       <Trigger Property="IsKeyboardFocused" Value="True"><Setter TargetName="Chrome" Property="BorderBrush" Value="{DynamicResource AiryOnAccent}"/></Trigger>
-       <Trigger Property="IsPressed" Value="True"><Setter TargetName="Chrome" Property="Opacity" Value="0.85"/></Trigger>
-       <Trigger Property="IsEnabled" Value="False"><Setter TargetName="Chrome" Property="Background" Value="{DynamicResource AiryButtonBackground}"/><Setter Property="Foreground" Value="{DynamicResource AiryInk}"/><Setter Property="Cursor" Value="Arrow"/></Trigger>
-      </ControlTemplate.Triggers>
-     </ControlTemplate>
-    </Button.Template>
-    <Button.Style>
-     <Style TargetType="Button" BasedOn="{StaticResource {x:Type Button}}">
-      <Setter Property="Foreground" Value="{DynamicResource AiryOnAccent}"/>
-     </Style>
-    </Button.Style>
-   </Button>
+   <Button x:Name="PrintButton" DockPanel.Dock="Bottom" Content="この設定で印刷（Ctrl＋Enter）"
+           ToolTip="Ctrl＋Enterで印刷開始" Click="PrintNowClick" Style="{DynamicResource AiryPrimaryButton}"
+           IsEnabled="False" Margin="3,12,3,3"/>
    <ScrollViewer x:Name="PrintSettingsScroller" VerticalScrollBarVisibility="Auto"><StackPanel>
    <TextBlock Text="印刷" FontSize="25" FontWeight="SemiBold" Margin="3,0,0,14"/>
    <ComboBox x:Name="PrinterBox" SelectionChanged="PrinterSelected"/>

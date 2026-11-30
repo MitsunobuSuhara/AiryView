@@ -64,9 +64,7 @@ internal sealed class SoftConfirmDialog : Window
             };
             button.LostKeyboardFocus += (_, _) =>
             {
-                button.ClearValue(Control.BackgroundProperty);
-                button.ClearValue(Control.BorderBrushProperty);
-                button.ClearValue(Control.ForegroundProperty);
+                button.ClearValue(StyleProperty);
                 button.FontWeight = FontWeights.Normal;
             };
             button.Click += (_, _) => { choice = result; DialogResult = result != MessageBoxResult.Cancel; };

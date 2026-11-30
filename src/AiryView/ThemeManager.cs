@@ -33,7 +33,7 @@ public static class ThemeManager
             SetBrush(res, "AiryStrokeHover", Color.FromRgb(90, 137, 157));
             SetBrush(res, "AiryAccent", Color.FromRgb(117, 168, 187));
             SetBrush(res, "AiryButtonBackground", Color.FromRgb(67, 63, 63));
-            SetBrush(res, "AiryButtonBackgroundHover", Color.FromRgb(82, 76, 73));
+            SetBrush(res, "AiryButtonBackgroundHover", Color.FromRgb(76, 70, 68)); // ホバー時も補助文字を読み取れる明るさ
             SetBrush(res, "AiryTabInactiveBackground", Color.FromRgb(52, 48, 48));
             SetBrush(res, "AiryTabInactiveBorder", Color.FromRgb(84, 78, 76));
             SetBrush(res, "AiryTabActiveBackground", Color.FromRgb(73, 68, 65));
@@ -150,12 +150,8 @@ public static class ThemeManager
         card.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "AiryInk");
     }
 
-    internal static void PrimaryButton(Button button)
-    {
-        button.SetResourceReference(Control.BackgroundProperty, "AiryAccent");
-        button.SetResourceReference(Control.BorderBrushProperty, "AiryAccent");
-        button.SetResourceReference(Control.ForegroundProperty, "AiryOnAccent");
-    }
+    internal static void PrimaryButton(Button button) =>
+        button.SetResourceReference(FrameworkElement.StyleProperty, "AiryPrimaryButton");
 
     internal static void TrackWindow(Window window)
     {

@@ -557,6 +557,7 @@ internal sealed class VisualEditorWindow : Window
     internal Rect? CropSelectionForTest => cropSelection;
     internal string CropSizeTextForTest => surface.CropSizeText ?? "";
     internal bool CropPopupOpenForTest => cropPopup?.IsOpen == true;
+    internal UIElement? CropPopupContentForTest => cropPopup?.Child;
     internal string CropButtonTextForTest => cropButton.ToolTip?.ToString() ?? "";
     internal void StartCropForTest() => StartCrop();
     internal void SetCropSelectionForTest(Rect value) => SetCropSelection(value);
