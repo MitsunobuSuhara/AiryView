@@ -858,15 +858,46 @@ public static class SelfTest
         Check(jobPrinter.PrinterSettings.Collate && ((TextBlock)print.FindName("Summary")).Text.Contains("部単位で印刷"),
             "部単位へ戻すとプリンター設定と表示も戻る");
         copiesInput.Text = "1"; await print.RefreshAsync();
+        var originalPointer = System.Windows.Forms.Cursor.Position;
+        try
+        {
+            print.Activate();
+            var pointer = printButton.PointToScreen(new Point(printButton.ActualWidth / 2, printButton.ActualHeight / 2));
+            System.Windows.Forms.Cursor.Position = new System.Drawing.Point((int)pointer.X, (int)pointer.Y);
+            for (int i = 0; i < 25 && !printButton.IsMouseOver; i++) await Task.Delay(20);
+            var chrome = (Border)printButton.Template.FindName("Chrome", printButton);
+            Check(printButton.IsMouseOver && Equals(chrome.Background, print.FindResource("AiryAccent")) &&
+                Equals(printButton.Foreground, print.FindResource("AiryOnAccent")), "カーソルを合わせても印刷ボタンの背景と文字の配色を維持");
+            Capture(print, "artifacts/print-button-hover.png");
+        }
+        finally { System.Windows.Forms.Cursor.Position = originalPointer; }
         var originalController = jobPrinter.PrintController;
-        jobPrinter.PrintController = new CancelPrintController();
-        printButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
-        Check(print.IsVisible, "印刷を取り消した場合はプレビューを残す");
+        using (var release = new System.Threading.ManualResetEventSlim())
+        {
+            var cancelled = new CancelPrintController(release);
+            jobPrinter.PrintController = cancelled;
+            try
+            {
+                printButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                Check(Equals(printButton.Content, "プリンターへ送信中…") && !printButton.IsEnabled,
+                    "ボタンを押すと即座に送信中の表示に切り替わる");
+                await cancelled.Started.Task.WaitAsync(TimeSpan.FromSeconds(5));
+                await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+                Check(!System.Windows.Input.ApplicationCommands.Print.CanExecute(null, print), "送信中はキー操作で重複送信しない");
+                print.Close();
+                Check(print.IsVisible, "送信中はプレビューを閉じない");
+                Capture(print, "artifacts/print-button-sending.png");
+            }
+            finally { release.Set(); }
+            for (int i = 0; i < 100 && !printButton.IsEnabled; i++) await Task.Delay(50);
+            Check(print.IsVisible && printButton.IsEnabled, "印刷を取り消した場合は設定を残して再試行できる");
+        }
         jobPrinter.PrintController = originalController;
         string jobPath = System.IO.Path.GetFullPath("artifacts/preview-print-job.pdf");
         jobPrinter.PrinterSettings.PrintToFile = true;
         jobPrinter.PrinterSettings.PrintFileName = jobPath;
         printButton.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        for (int i = 0; i < 400 && print.IsVisible; i++) await Task.Delay(50);
         Check(!print.IsVisible && File.Exists(jobPath), "印刷データ送信成功後にプレビューを自動で閉じる");
         print.Close();
         using (var landscapeDoc = new PdfDocument(System.IO.Path.Combine(AppContext.BaseDirectory, "Samples", "print-check.pdf")))
@@ -958,9 +989,15 @@ public static class SelfTest
         window.Close();
         File.WriteAllLines("artifacts/ui-test-results.txt", Results);
     }
-    private sealed class CancelPrintController : PrintController
+    private sealed class CancelPrintController(System.Threading.ManualResetEventSlim release) : PrintController
     {
-        public override void OnStartPrint(PrintDocument document, PrintEventArgs e) => e.Cancel = true;
+        internal TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public override void OnStartPrint(PrintDocument document, PrintEventArgs e)
+        {
+            Started.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(10))) throw new TimeoutException("印刷テストの待機時間を超えました。");
+            e.Cancel = true;
+        }
     }
     private static IEnumerable<Button> FindButtons(DependencyObject parent)
     {

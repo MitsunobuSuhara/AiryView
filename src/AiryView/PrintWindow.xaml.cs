@@ -15,7 +15,7 @@ public partial class PrintWindow : Window
     private List<PrintSheet> printPlan = [];
     private Rect? activeRegion;
     private PrintMode activeMode;
-    private bool ready, previewReady;
+    private bool ready, previewReady, printing;
     private readonly System.Windows.Threading.DispatcherTimer previewTimer = new() { Interval = TimeSpan.FromMilliseconds(250) };
     private int side, previewVersion, settingsVersion;
     internal IReadOnlyList<PrintSheet> PlanForTest => printPlan;
@@ -42,7 +42,12 @@ public partial class PrintWindow : Window
         UpdatePaperControls();
         SourceInitialized += (_, _) => FitToScreen();
         Loaded += (_, _) => Refresh();
-        Closed += (_, _) => { ready = false; previewTimer.Stop(); ++previewVersion; ++settingsVersion; printer.Dispose(); };
+        Closing += (_, e) => { if (printing) e.Cancel = true; };
+        Closed += (_, _) =>
+        {
+            ready = false; previewTimer.Stop(); ++previewVersion; ++settingsVersion;
+            if (!printing) printer.Dispose();
+        };
     }
     private void FitToScreen()
     {
@@ -81,7 +86,7 @@ public partial class PrintWindow : Window
     }
     private void SettingsChanged(object s, RoutedEventArgs e)
     {
-        if (!ready) return;
+        if (!ready || printing) return;
         UpdatePaperControls();
         PosterSettings.Visibility = ModeBox.SelectedIndex == (int)PrintMode.Poster ? Visibility.Visible : Visibility.Collapsed;
         previewReady = false; ++previewVersion; ++settingsVersion; PrintButton.IsEnabled = false;
@@ -155,6 +160,7 @@ public partial class PrintWindow : Window
     private async void Refresh() => await RefreshAsync();
     internal async Task RefreshAsync()
     {
+        if (printing) return;
         previewTimer.Stop();
         int settings = ++settingsVersion;
         PrintButton.IsEnabled = false;
@@ -250,14 +256,33 @@ public partial class PrintWindow : Window
         if (e.IsRepeat && e.Key == System.Windows.Input.Key.Enter && System.Windows.Input.Keyboard.Modifiers == System.Windows.Input.ModifierKeys.Control)
             e.Handled = true;
     }
-    private void PrintNowClick(object s, RoutedEventArgs e)
+    private async void PrintNowClick(object s, RoutedEventArgs e)
     {
-        if (!PrintButton.IsEnabled || sheets.Count == 0) return;
+        if (!ready || printing || !PrintButton.IsEnabled || sheets.Count == 0) return;
+        printing = true;
+        object label = PrintButton.Content;
+        PrintButton.Content = "プリンターへ送信中…";
+        PrintButton.IsEnabled = PrintSettingsScroller.IsEnabled = PreviewNavigation.IsEnabled = PreviewScroller.IsEnabled = false;
+        System.Windows.Input.CommandManager.InvalidateRequerySuggested();
         printer.DocumentName = System.IO.Path.GetFileName(document.Path);
+        var plan = printPlan;
         bool sent = false;
-        try { sent = PrintPaperPlan.Print(document, printer, printPlan); }
-        catch (Exception ex) { MessageBox.Show(this, ex.Message, "印刷できませんでした"); }
-        // 取消や送信エラーでは設定を残し、送信処理が終わってから閉じる。
+        Exception? failure = null;
+        try { sent = await Task.Run(() => PrintPaperPlan.Print(document, printer, plan)); }
+        catch (Exception ex) { failure = ex; }
+        finally
+        {
+            printing = false;
+            if (ready)
+            {
+                PrintButton.Content = label;
+                PrintButton.IsEnabled = PrintSettingsScroller.IsEnabled = PreviewNavigation.IsEnabled = PreviewScroller.IsEnabled = true;
+                System.Windows.Input.CommandManager.InvalidateRequerySuggested();
+            }
+            else printer.Dispose();
+        }
+        if (!ready) return;
+        if (failure != null) MessageBox.Show(this, failure.Message, "印刷できませんでした");
         if (sent) Close();
     }
 }
