@@ -3,7 +3,12 @@ using System.Globalization;
 namespace AiryView;
 
 internal sealed record TextSegment(string Text, Color Color, double Size, string FontId, bool Bold);
-internal sealed record EditMark(string Kind, Point Start, Point End, string Text, Color Color, double Size, string FontId = "MS Gothic", bool Bold = false, Point[]? StrokePoints = null, Rect[]? HighlightBoxes = null, TextSegment[]? TextSegments = null, double? TextBoxWidth = null, double? TextBoxHeight = null);
+internal sealed record EditMark(string Kind, Point Start, Point End, string Text, Color Color, double Size, string FontId = "MS Gothic", bool Bold = false, Point[]? StrokePoints = null, Rect[]? HighlightBoxes = null, TextSegment[]? TextSegments = null, double? TextBoxWidth = null, double? TextBoxHeight = null, double Rotation = 0)
+{
+    internal Point Center => Start + (End - Start) * .5;
+    internal bool CanRotate => Kind is "ellipse" or "rectangle";
+    internal RotateTransform RotationAroundCenter(double direction = 1) => new(Rotation * direction, Center.X, Center.Y);
+}
 internal sealed record EditFrame(BitmapSource? Image, double Width, double Height, EditMark[] Marks);
 
 // 編集中だけ存在する履歴。閲覧用のBitmapSourceは変更しない。
@@ -151,8 +156,13 @@ internal static class EditDrawing
         }
         if (mark.Kind == "highlight") return new RectangleGeometry(new Rect(mark.Start, mark.End));
         var pen = new Pen(Brushes.Black, mark.Size) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-        if (mark.Kind == "rectangle") return new RectangleGeometry(new Rect(mark.Start, mark.End)).GetWidenedPathGeometry(pen);
-        if (mark.Kind == "ellipse") return new EllipseGeometry(new Rect(mark.Start, mark.End)).GetWidenedPathGeometry(pen);
+        if (mark.CanRotate)
+        {
+            Rect bounds = new(mark.Start, mark.End);
+            Geometry figure = mark.Kind == "ellipse" ? new EllipseGeometry(bounds) : new RectangleGeometry(bounds);
+            figure.Transform = mark.RotationAroundCenter();
+            return figure.GetWidenedPathGeometry(pen);
+        }
         Vector direction = mark.End - mark.Start;
         double distance = direction.Length;
         if (mark.Kind != "arrow" || distance < .01)

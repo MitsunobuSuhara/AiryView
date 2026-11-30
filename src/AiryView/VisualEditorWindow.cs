@@ -231,8 +231,8 @@ internal sealed class VisualEditorWindow : Window
         };
         var commands = new WrapPanel { Margin = new Thickness(5) }; controls.Children.Add(commands);
         saveButton = Iconize(AsyncButton(commands, "別名で保存…", SaveAsync), "別名で保存", CommandIcon("別名で保存"));
-        undo = Iconize(Button(commands, "元に戻す", () => { model?.Undo(); UpdateSurface(); }), "元に戻す", CommandIcon("元に戻す"));
-        redo = Iconize(Button(commands, "やり直す", () => { model?.Redo(); UpdateSurface(); }), "やり直す", CommandIcon("やり直す"));
+        undo = Iconize(Button(commands, "元に戻す", () => ChangeHistory(false)), "元に戻す", CommandIcon("元に戻す"));
+        redo = Iconize(Button(commands, "やり直す", () => ChangeHistory(true)), "やり直す", CommandIcon("やり直す"));
         Button(commands, "－", () => SetZoom(zoom / 1.25)).ToolTip = "縮小 / Ctrl＋マウスホイール下";
         Button(commands, "＋", () => SetZoom(zoom * 1.25)).ToolTip = "拡大 / Ctrl＋マウスホイール上";
         Iconize(Button(commands, "全体表示", Fit), "全体表示", CommandIcon("全体表示"));
@@ -271,11 +271,18 @@ internal sealed class VisualEditorWindow : Window
             var dimensions = new WrapPanel { Margin = new Thickness(5) }; controls.Children.Add(dimensions);
             cropButton = Iconize(Button(dimensions, "切り抜き", StartCrop), "切り抜き", CommandIcon("切り抜き"));
             UpdateCropButtons();
-            Iconize(Button(dimensions, "時計回りに90°", () => { model?.Rotate(1); UpdateSurface(); Fit(); }), "時計回りに90°", CommandIcon("時計回りに90°"));
+            Iconize(Button(dimensions, "時計回りに90°", () => { CommitEdits(); model?.Rotate(1); UpdateSurface(); Fit(); }), "時計回りに90°", CommandIcon("時計回りに90°"));
             Label(dimensions, "幅"); dimensions.Children.Add(width); Label(dimensions, "高さ"); dimensions.Children.Add(height);
             Label(dimensions, "px"); dimensions.Children.Add(aspect);
             AutomationProperties.SetName(aspect, "縦横比を保つ");
-            Iconize(Button(dimensions, "サイズ変更", () => { if (model == null) return; model.Resize(int.Parse(width.Text), int.Parse(height.Text)); UpdateSurface(); Fit(); }), "サイズ変更", CommandIcon("サイズ変更"));
+            Iconize(Button(dimensions, "サイズ変更", () =>
+            {
+                if (model == null) return;
+                int nextWidth = int.Parse(width.Text), nextHeight = int.Parse(height.Text);
+                VisualEditModel.ValidateDimensions(nextWidth, nextHeight);
+                CommitEdits();
+                model.Resize(nextWidth, nextHeight); UpdateSurface(); Fit();
+            }), "サイズ変更", CommandIcon("サイズ変更"));
             controls.Children.Add(centimeters);
             width.TextChanged += (_, _) => { KeepAspect(true); UpdateCentimeters(); };
             height.TextChanged += (_, _) => { KeepAspect(false); UpdateCentimeters(); };
@@ -299,14 +306,17 @@ internal sealed class VisualEditorWindow : Window
             if (busy) return;
             if (e.Key == Key.Delete && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase
                 && DeleteSelectedObject()) { e.Handled = true; return; }
-            if ((textEditor != null || shapeEditor != null) && e.Key == Key.Escape) { CancelEdits(); e.Handled = true; return; }
+            if ((textEditor != null || shapeEditor != null) && e.Key == Key.Escape)
+            {
+                if (shapeEditor?.CancelRotationDrag() != true) CancelEdits();
+                e.Handled = true; return;
+            }
             if ((textEditor != null || shapeEditor != null) && e.Key == Key.Enter && (Keyboard.Modifiers & ModifierKeys.Control) != 0) { CommitEdits(); surface.Focus(); e.Handled = true; return; }
             if (e.Key == Key.Escape) { if (cropMode) CancelCrop(); else CancelDrag(); e.Handled = true; }
             if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
             if (e.Key == Key.S) { e.Handled = true; try { await SaveAsync(); } catch (Exception ex) { ShowError(ex); } }
             if (Keyboard.FocusedElement is TextBox) return;
-            if (shapeEditor != null && e.Key == Key.Z) { CancelEdits(); e.Handled = true; return; }
-            if (model != null && (e.Key is Key.Z or Key.Y)) { if (e.Key == Key.Z) model.Undo(); else model.Redo(); UpdateSurface(); e.Handled = true; }
+            if (model != null && (e.Key is Key.Z or Key.Y)) { ChangeHistory(e.Key == Key.Y); e.Handled = true; }
         };
         Closing += (_, e) =>
         {
@@ -420,10 +430,24 @@ internal sealed class VisualEditorWindow : Window
         shapeEditor = new InlineShapeEditor(mark, zoom, new Size(model.Frame.Width, model.Frame.Height), CommitEdits, CancelEdits,
             () => { if (editingIndex >= 0) model.Replace(editingIndex, null); CancelEdits(); UpdateSurface(); }, pdf == null ? "px" : "pt");
         shapeEditor.AppearanceChanged += SyncInlineFormatting;
+        shapeEditor.RotationCompleted += (before, after) =>
+        {
+            // 描いた直後でも、図形を置く操作と回す操作は別々に戻せる。
+            if (editingIndex < 0)
+            {
+                editingIndex = model.Frame.Marks.Length;
+                model.Add(before);
+            }
+            else model.Replace(editingIndex, before);
+            model.Replace(editingIndex, after);
+            surface.EditingMarkIndex = editingIndex;
+            UpdateSurface();
+            surface.Focus();
+        };
         shapeEditor.SaveRequested += async () => { try { await SaveAsync(); } catch (Exception ex) { ShowError(ex); } };
         shapeEditor.ZoomRequested += delta => HandleEditorWheel(delta, true, Mouse.GetPosition(viewer));
         surface.EditingMarkIndex = index; surface.Children.Add(shapeEditor); surface.InvalidateVisual();
-        status.Text = "丸をドラッグして調整 · 中央で移動";
+        status.Text = mark.CanRotate ? "角で大きさを調整 · 中央で移動 · ↻ で回転" : "丸をドラッグして調整 · 中央で移動";
     }
     private int HitShape(Point point)
     {
@@ -448,6 +472,22 @@ internal sealed class VisualEditorWindow : Window
         return -1;
     }
     internal int HitShapeForTest(Point point) => HitShape(point);
+    internal Button UndoButtonForTest => undo;
+    internal Button RedoButtonForTest => redo;
+    private void ChangeHistory(bool redoEdit)
+    {
+        if (model == null) return;
+        if (shapeEditor is { } editor)
+        {
+            if (editor.CancelRotationDrag()) return;
+            bool uncommitted = editingIndex < 0 || editor.Mark != model.Frame.Marks[editingIndex];
+            if (redoEdit && uncommitted) return;
+            CancelEdits();
+            if (uncommitted) return;
+        }
+        if (redoEdit) model.Redo(); else model.Undo();
+        UpdateSurface();
+    }
     internal void CommitEdits()
     {
         if (model == null) return;

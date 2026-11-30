@@ -125,7 +125,7 @@ internal static class VisualEditorTests
             var editor = new InlineShapeEditor(mark, 1, new Size(200, 120), () => { }, () => { }, () => { });
             var grips = editor.Children.OfType<System.Windows.Controls.Primitives.Thumb>().ToArray();
             var moveMarker = grips[2].Template.LoadContent() as Border;
-            Check(grips.Length == 3 && Math.Abs(grips[0].Width - 14) < .01 && Math.Abs(grips[1].Width - 14) < .01
+            Check(grips.Length == (mark.CanRotate ? 4 : 3) && Math.Abs(grips[0].Width - 14) < .01 && Math.Abs(grips[1].Width - 14) < .01
                 && Math.Abs(grips[2].Width - 20) < .01 && moveMarker?.Child is TextBlock { Text: "✥" },
                 kind + " uses equal endpoint circles and a move symbol");
         }
@@ -580,6 +580,50 @@ internal static class VisualEditorTests
         preview.BeginShape(rectangle with { End = new Point(90, 50) }); preview.ActiveShapeEditor!.MoveEndpoint(false, new Vector(10, 20)); preview.ActiveShapeEditor.SetAppearance(8, Colors.Green); preview.CommitEdits();
         Check(editedModel.Frame.Marks.Last() is { Kind: "rectangle", End.X: 100, End.Y: 70, Size: 8 } && editedModel.Frame.Marks.Last().Color == Colors.Green, "rectangle handles resize and recolor the shape");
         editedModel.Undo(); Check(editedModel.Frame.Marks.Length == 2, "rectangle placement can be undone");
+        foreach (string kind in new[] { "ellipse", "rectangle" })
+        {
+            var figure = new EditMark(kind, new(16, 32), new(102, 62), "", Colors.Red, 5);
+            preview.BeginShape(figure);
+            var editor = preview.ActiveShapeEditor!;
+            Point center = figure.Center;
+            editor.BeginRotation(center + new Vector(0, -40));
+            editor.RotateTowards(center + new Vector(20, -30));
+            editor.RotateTowards(center + new Vector(30, -20));
+            Check(editedModel.Frame.Marks.Length == 2, kind + " drag previews rotation before changing history");
+            editor.FinishRotation(false);
+            EditMark rotatedFigure = editedModel.Frame.Marks[^1];
+            Check(rotatedFigure.Center == center && Math.Abs(rotatedFigure.Rotation - 56.309932) < .001,
+                kind + " rotates freely around its center");
+            Point edge = rotatedFigure.RotationAroundCenter().Transform(center + new Vector(0, -15));
+            Check(preview.HitShapeForTest(edge) == 2, kind + " is selectable along the rotated outline");
+            editor.BeginRotation(center + new Vector(25, -10));
+            editor.RotateTowards(center + new Vector(-20, 10));
+            editor.FinishRotation(true);
+            Check(editor.Mark == rotatedFigure && editedModel.Frame.Marks[^1] == rotatedFigure, kind + " canceled drag preserves the angle and history");
+
+            preview.UndoButtonForTest.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(editedModel.Frame.Marks.Length == 3 && editedModel.Frame.Marks[^1] == figure,
+                kind + " undo restores the angle without removing the new figure");
+            preview.RedoButtonForTest.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(editedModel.Frame.Marks[^1] == rotatedFigure, kind + " redo restores the angle");
+            preview.BeginShape(rotatedFigure, 2);
+            editor = preview.ActiveShapeEditor!;
+            Point fixedCorner = rotatedFigure.RotationAroundCenter().Transform(rotatedFigure.Start);
+            editor.MoveEndpoint(false, new Vector(3, 5));
+            Check((editor.Mark.RotationAroundCenter().Transform(editor.Mark.Start) - fixedCorner).Length < .001 &&
+                editor.Mark.End - editor.Mark.Start != rotatedFigure.End - rotatedFigure.Start, kind + " resizes with the opposite rotated corner fixed");
+            preview.CancelEdits();
+            var rotatedImage = new VisualEditModel(null, 120, 90);
+            rotatedImage.Add(rotatedFigure);
+            string rotatedPng = folder + "/rotated-" + kind + ".png";
+            rotatedImage.SaveImage(rotatedPng, source);
+            var exported = Read(rotatedPng);
+            Check(Pixel(exported, (int)Math.Round(edge.X), (int)Math.Round(edge.Y)).R > 200 &&
+                Pixel(exported, (int)center.X, (int)center.Y).A == 0, kind + " PNG preserves the tilted outline and transparent interior");
+            preview.UndoButtonForTest.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            preview.UndoButtonForTest.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            Check(editedModel.Frame.Marks.Length == 2, kind + " placement and drag are separate undo steps");
+        }
         Color[] highlightColors = [Colors.Yellow, Colors.HotPink, Colors.DeepSkyBlue, Colors.ForestGreen, Colors.Orange, Colors.MediumPurple];
         var highlights = new VisualEditModel(null, 360, 50);
         for (int i = 0; i < highlightColors.Length; i++) highlights.Add(new("highlight", new(i * 60 + 5, 5), new(i * 60 + 55, 45), "", highlightColors[i], 1));
@@ -618,6 +662,22 @@ internal static class VisualEditorTests
             Check(Pixel(render,210,105) != Pixel(baseRender,210,105) && Pixel(render,210,120) == Pixel(baseRender,210,120) && Pixel(render,210,135) != Pixel(baseRender,210,135), "text highlight PDF preserves separate lines and their gap");
             Check(Pixel(render,301,500) != Pixel(baseRender,301,500) && Pixel(render,390,500) == Pixel(baseRender,390,500), "PDF rectangle retains a transparent interior");
             Check(Pixel(render,390,621) != Pixel(baseRender,390,621) && Pixel(render,390,690) == Pixel(baseRender,390,690), "PDF ellipse retains a transparent interior");
+            var tilted = new VisualEditModel(null, 595, 842);
+            var tiltedEllipse = ellipse with { Start = new(270, 600), End = new(490, 680), Rotation = 37 };
+            var tiltedRectangle = rectangle with { Start = new(310, 320), End = new(490, 400), Rotation = -34 };
+            tilted.Add(tiltedEllipse);
+            tilted.Add(tiltedRectangle);
+            await VisualEditorWindow.SavePdfAsync(highlightPdf, new Dictionary<int, VisualEditModel> { [0] = tilted }, folder + "/rotated-figures.pdf");
+            using var tiltedPdf = new PdfDocument(folder + "/rotated-figures.pdf");
+            var tiltedImage = tiltedPdf.Render(0, 595, 842);
+            foreach (var figure in tilted.Frame.Marks)
+            {
+                Point edge = figure.RotationAroundCenter().Transform(new Point(figure.Center.X, figure.Start.Y));
+                int x = (int)Math.Round(edge.X), y = (int)Math.Round(edge.Y);
+                int cx = (int)figure.Center.X, cy = (int)figure.Center.Y;
+                Check(Pixel(tiltedImage, x, y) != Pixel(baseRender, x, y) &&
+                    Pixel(tiltedImage, cx, cy) == Pixel(baseRender, cx, cy), figure.Kind + " PDF reopens with tilted outline and transparent interior");
+            }
             for (int i = 0; i < highlightColors.Length; i++)
             {
                 Color before = Pixel(baseRender, 100, 210 + i * 50), after = Pixel(render, 100, 210 + i * 50), ink = highlightColors[i];

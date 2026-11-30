@@ -10,6 +10,11 @@ internal sealed class InlineShapeEditor : Canvas
 {
     internal EditMark Mark { get; private set; }
     private readonly Thumb start, end, move;
+    private readonly Thumb? rotate;
+    private EditMark? rotationStart;
+    private double pointerAngle;
+    private Point rotationAnchor, rotationHandle;
+    internal event Action<EditMark, EditMark>? RotationCompleted;
     private readonly ArrowLayer? arrowPreview;
     private sealed class ArrowLayer(InlineShapeEditor editor) : FrameworkElement
     {
@@ -65,7 +70,7 @@ internal sealed class InlineShapeEditor : Canvas
         double sx = dx < 0 ? -1 : 1, sy = dy < 0 ? -1 : 1;
         double diameter = Math.Min(Math.Max(Math.Abs(dx), Math.Abs(dy)),
             Math.Min(sx < 0 ? anchor.X : Width - anchor.X, sy < 0 ? anchor.Y : Height - anchor.Y));
-        return anchor + new Vector(sx * diameter, sy * diameter);
+        return anchor + new Vector(sx, sy) * Math.Max(0, diameter);
     }
     private double unit;
     internal InlineShapeEditor(EditMark mark, double zoom, Size bounds, Action accept, Action cancel, Action remove, string sizeUnit = "pt")
@@ -80,6 +85,13 @@ internal sealed class InlineShapeEditor : Canvas
         start = Handle(arrow ? "起点をドラッグ" : highlight || figure ? "角をドラッグして大きさを変更" : "始点をドラッグ", Cursors.Cross);
         end = Handle(arrow ? "先端をドラッグ" : highlight || figure ? "反対の角をドラッグして大きさを変更" : "終点をドラッグ", Cursors.Cross);
         move = Handle(arrow ? "矢印全体を移動" : "図形を移動", Cursors.SizeAll);
+        if (mark.CanRotate)
+        {
+            rotate = Handle("ドラッグして図形を回転", Cursors.Hand);
+            rotate.DragStarted += (_, _) => BeginRotation(Mouse.GetPosition(this));
+            rotate.DragDelta += (_, e) => { RotateTowards(Mouse.GetPosition(this)); e.Handled = true; };
+            rotate.DragCompleted += (_, e) => FinishRotation(e.Canceled);
+        }
         if (arrow)
         {
             // つまみが重なっても矢じりを隠さず、操作は下のThumbへ通す。
@@ -102,6 +114,8 @@ internal sealed class InlineShapeEditor : Canvas
             commands.Children.Add(circleToggle);
         }
         root.Children.Add(commands);
+        if (mark.CanRotate)
+            root.Children.Add(new TextBlock { Text = "↻ をドラッグして回転", Margin = new Thickness(0, 0, 0, 7) });
         if (arrow) root.Children.Add(new TextBlock { Text = "○ 起点  ──▶  先端\n端の丸で長さ・向き、中央の移動マークで移動", FontSize = 12,
             Margin = new Thickness(0, 0, 0, 9) });
         var formats = new StackPanel { Orientation = Orientation.Horizontal };
@@ -163,6 +177,23 @@ internal sealed class InlineShapeEditor : Canvas
     }
     private void UpdateHandleSizes()
     {
+        if (rotate != null)
+        {
+            rotate.Width = rotate.Height = 23 * unit;
+            var face = new FrameworkElementFactory(typeof(Border));
+            face.SetValue(Border.BackgroundProperty, Brushes.White);
+            face.SetValue(Border.BorderBrushProperty, Brushes.DodgerBlue);
+            face.SetValue(Border.BorderThicknessProperty, new Thickness(1.2 * unit));
+            face.SetValue(Border.CornerRadiusProperty, new CornerRadius(12 * unit));
+            var icon = new FrameworkElementFactory(typeof(TextBlock));
+            icon.SetValue(TextBlock.TextProperty, "↻");
+            icon.SetValue(TextBlock.FontSizeProperty, 17 * unit);
+            icon.SetValue(TextBlock.ForegroundProperty, new SolidColorBrush(Color.FromRgb(20, 80, 106)));
+            icon.SetValue(TextBlock.HorizontalAlignmentProperty, HorizontalAlignment.Center);
+            icon.SetValue(TextBlock.VerticalAlignmentProperty, VerticalAlignment.Center);
+            face.AppendChild(icon);
+            rotate.Template = new ControlTemplate(typeof(Thumb)) { VisualTree = face };
+        }
         foreach (Thumb thumb in new[] { start, end, move })
         {
             thumb.Width = thumb.Height = (ReferenceEquals(thumb, move) ? 20 : 14) * unit;
@@ -197,10 +228,40 @@ internal sealed class InlineShapeEditor : Canvas
     internal bool ShortcutHintInPaletteForTest => shortcutHint.Parent is StackPanel && shortcutHint.FontSize == 12;
     internal Size TipHandleSizeForTest => new(end.Width, end.Height);
     private Point Clamp(Point point) => new(Math.Clamp(point.X, 0, Width), Math.Clamp(point.Y, 0, Height));
+    private static double Angle(Vector vector) => Math.Atan2(vector.Y, vector.X) * 180 / Math.PI;
+    internal void BeginRotation(Point pointer)
+    {
+        if (rotate == null) return;
+        rotationStart = Mark;
+        pointerAngle = Angle(pointer - Mark.Center);
+    }
+    internal void RotateTowards(Point pointer)
+    {
+        if (rotationStart is not { } original || (pointer - original.Center).Length < 2 * unit) return;
+        double angle = Math.IEEERemainder(original.Rotation + Angle(pointer - original.Center) - pointerAngle, 360);
+        Mark = original with { Rotation = Math.Abs(angle) < .001 ? 0 : angle };
+        Refresh();
+    }
+    internal void FinishRotation(bool canceled)
+    {
+        if (rotationStart is not { } original) return;
+        rotationStart = null;
+        if (canceled) { Mark = original; Refresh(); }
+        else if (Mark.Rotation != original.Rotation) RotationCompleted?.Invoke(original, Mark);
+    }
+    internal bool CancelRotationDrag()
+    {
+        if (rotate?.IsDragging != true) return false;
+        rotate.CancelDrag();
+        return true;
+    }
     internal void MoveEndpoint(bool first, Vector delta)
     {
-        Point startPoint = first ? Clamp(Mark.Start + delta) : Mark.Start;
-        Point endPoint = first ? Mark.End : Clamp(Mark.End + delta);
+        var rotation = Mark.RotationAroundCenter();
+        var inverse = Mark.RotationAroundCenter(-1);
+        Point Endpoint(Point point) => inverse.Transform(Clamp(rotation.Transform(point) + delta));
+        Point startPoint = first ? Endpoint(Mark.Start) : Mark.Start;
+        Point endPoint = first ? Mark.End : Endpoint(Mark.End);
         if (circleToggle?.IsChecked == true)
         {
             if (first) startPoint = CircleCorner(endPoint, startPoint); else endPoint = CircleCorner(startPoint, endPoint);
@@ -212,12 +273,16 @@ internal sealed class InlineShapeEditor : Canvas
             Point Map(Point p) => new(next.Left + (p.X - old.Left) * next.Width / Math.Max(.1, old.Width), next.Top + (p.Y - old.Top) * next.Height / Math.Max(.1, old.Height));
             Mark = Mark with { StrokePoints = Mark.StrokePoints?.Select(Map).ToArray(), HighlightBoxes = Mark.HighlightBoxes?.Select(b => new Rect(Map(b.TopLeft), Map(b.BottomRight))).ToArray() };
         }
-        Mark = Mark with { Start = startPoint, End = endPoint }; Refresh();
+        // 反対の角を画面上の同じ位置に保ち、回転した枠の辺に沿ってサイズを変える。
+        Point nextCenter = startPoint + (endPoint - startPoint) * .5;
+        Vector correction = rotation.Transform(nextCenter) - nextCenter;
+        Mark = Mark with { Start = startPoint + correction, End = endPoint + correction }; Refresh();
     }
     internal void MoveBy(Vector delta)
     {
-        delta.X = Math.Clamp(delta.X, -Math.Min(Mark.Start.X, Mark.End.X), Width - Math.Max(Mark.Start.X, Mark.End.X));
-        delta.Y = Math.Clamp(delta.Y, -Math.Min(Mark.Start.Y, Mark.End.Y), Height - Math.Max(Mark.Start.Y, Mark.End.Y));
+        Rect bounds = Mark.RotationAroundCenter().TransformBounds(new Rect(Mark.Start, Mark.End));
+        delta.X = Math.Clamp(delta.X, Math.Min(0, -bounds.Left), Math.Max(0, Width - bounds.Right));
+        delta.Y = Math.Clamp(delta.Y, Math.Min(0, -bounds.Top), Math.Max(0, Height - bounds.Bottom));
         Mark = Mark with { Start = Mark.Start + delta, End = Mark.End + delta,
             StrokePoints = Mark.StrokePoints?.Select(p => p + delta).ToArray(),
             HighlightBoxes = Mark.HighlightBoxes?.Select(b => new Rect(b.TopLeft + delta, b.Size)).ToArray() }; Refresh();
@@ -230,9 +295,29 @@ internal sealed class InlineShapeEditor : Canvas
     }
     private void Refresh()
     {
-        Point middle = Mark.Start + (Mark.End - Mark.Start) * .5;
-        Place(start, Mark.Start); Place(end, Mark.End); Place(move, middle);
-        palette.PlacementTarget = Mark.Start.Y >= Mark.End.Y ? start : end;
+        var rotation = Mark.RotationAroundCenter();
+        Point first = rotation.Transform(Mark.Start), last = rotation.Transform(Mark.End);
+        Place(start, first); Place(end, last); Place(move, Mark.Center);
+        if (rotate != null)
+        {
+            Rect bounds = new(Mark.Start, Mark.End);
+            Point center = Mark.Center;
+            Point[] edges = [new(center.X, bounds.Top), new(bounds.Right, center.Y),
+                new(bounds.Left, center.Y), new(center.X, bounds.Bottom)];
+            foreach (Point edge in edges)
+            {
+                rotationAnchor = rotation.Transform(edge);
+                Vector outward = rotationAnchor - center;
+                if (outward.Length < .01) continue;
+                outward.Normalize();
+                Point candidate = rotationAnchor + outward * (25 * unit + Mark.Size / 2);
+                rotationHandle = Clamp(candidate);
+                if (candidate.X >= 12 * unit && candidate.X <= Width - 12 * unit &&
+                    candidate.Y >= 12 * unit && candidate.Y <= Height - 12 * unit) break;
+            }
+            Place(rotate, rotationHandle);
+        }
+        palette.PlacementTarget = first.Y >= last.Y ? start : end;
         RepositionPalette();
         UpdateArrowPreview();
         InvalidateVisual();
@@ -242,5 +327,10 @@ internal sealed class InlineShapeEditor : Canvas
         arrowPreview?.InvalidateVisual();
     }
     private void Place(Thumb thumb, Point point) { SetLeft(thumb, point.X - thumb.Width / 2); SetTop(thumb, point.Y - thumb.Height / 2); }
-    protected override void OnRender(DrawingContext context) { base.OnRender(context); EditDrawing.DrawMark(context, Mark); }
+    protected override void OnRender(DrawingContext context)
+    {
+        base.OnRender(context);
+        EditDrawing.DrawMark(context, Mark);
+        if (rotate != null) context.DrawLine(new Pen(Brushes.DodgerBlue, unit), rotationAnchor, rotationHandle);
+    }
 }
