@@ -7,7 +7,7 @@ internal static class CommandLinePrint
 {
     internal static int Run(string[] args)
     {
-        string? resultPath = null;
+        FileStream? resultFile = null;
         try
         {
             var options = new Dictionary<string, string>();
@@ -25,7 +25,9 @@ internal static class CommandLinePrint
             if (candidate != null && options.TryGetValue("--output", out string? candidateOutput)
                 && string.Equals(System.IO.Path.GetFullPath(candidate), System.IO.Path.GetFullPath(candidateOutput), StringComparison.OrdinalIgnoreCase))
                 throw new ArgumentException("出力PDFと結果ファイルは別にしてください。");
-            resultPath = candidate;
+            // 送信後に結果を書けず、呼出元が失敗と判断して再送するのを防ぐ。
+            if (candidate != null)
+                resultFile = new FileStream(candidate, FileMode.CreateNew, FileAccess.Write, FileShare.None);
             using var document = new PdfDocument(input);
             if (!document.CanPrint) throw new UnauthorizedAccessException("このPDFは印刷が許可されていません。");
             using var printer = new PrintDocument();
@@ -44,27 +46,30 @@ internal static class CommandLinePrint
                     throw new ArgumentException("ファイル出力にはMicrosoft Print to PDFを指定してください。");
                 output = System.IO.Path.GetFullPath(output);
                 if (File.Exists(output)) throw new IOException("出力先が既に存在します。");
-                if (resultPath != null && string.Equals(output, System.IO.Path.GetFullPath(resultPath), StringComparison.OrdinalIgnoreCase))
-                    throw new ArgumentException("出力PDFと結果ファイルは別にしてください。");
                 printer.PrinterSettings.PrintToFile = true;
                 printer.PrinterSettings.PrintFileName = output;
             }
             var plan = PrintPaperPlan.Build(printer, document.SizeMm,
                 Enumerable.Range(0, document.Count).ToArray(), new(PrintMode.Scale), true);
             if (!PrintPaperPlan.Print(document, printer, plan)) throw new IOException("印刷が中止されました。");
-            WriteResult(resultPath, new { success = true, pages = document.Count,
+            WriteResult(resultFile, new { success = true, pages = document.Count,
                 printer = printer.PrinterSettings.PrinterName });
             return 0;
         }
         catch (Exception ex)
         {
-            try { WriteResult(resultPath, new { success = false, error = ex.Message }); } catch { }
+            try { WriteResult(resultFile, new { success = false, error = ex.Message }); } catch { }
             return 1;
         }
+        finally { resultFile?.Dispose(); }
     }
 
-    private static void WriteResult(string? path, object value)
+    private static void WriteResult(FileStream? file, object value)
     {
-        if (path != null) File.WriteAllText(path, System.Text.Json.JsonSerializer.Serialize(value));
+        if (file == null) return;
+        file.Position = 0;
+        System.Text.Json.JsonSerializer.Serialize(file, value);
+        file.SetLength(file.Position);
+        file.Flush(true);
     }
 }

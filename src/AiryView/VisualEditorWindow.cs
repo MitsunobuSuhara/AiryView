@@ -128,6 +128,7 @@ internal sealed class VisualEditorWindow : Window
     private readonly TextBlock drawingHint = new() { Text = "文字はドラッグで枠を作って入力", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4) };
     private Button undo = null!, redo = null!, saveButton = null!;
     private Button cropButton = null!;
+    private readonly Button? resizeButton;
     private Popup? cropPopup;
     private TextBlock? cropPopupSize;
     private static TextBox Field(string value) => new() { Text = value, Width = 60, Margin = new Thickness(4), VerticalContentAlignment = VerticalAlignment.Center };
@@ -197,10 +198,10 @@ internal sealed class VisualEditorWindow : Window
         Label(group, unit);
         return group;
     }
-    private Button Button(Panel panel, string label, Action action)
+    private Button Button(Panel panel, string label, Action action, bool commitFirst = true)
     {
         var button = new Button { Content = label, Padding = new Thickness(9, 5, 9, 5), Margin = new Thickness(3) };
-        button.Click += (_, _) => { try { CommitEdits(); action(); } catch (Exception ex) { ShowError(ex); } };
+        button.Click += (_, _) => { try { if (commitFirst) CommitEdits(); action(); } catch (Exception ex) { ShowError(ex); } };
         panel.Children.Add(button); return button;
     }
     private Button AsyncButton(Panel panel, string label, Func<Task> action)
@@ -271,18 +272,21 @@ internal sealed class VisualEditorWindow : Window
             var dimensions = new WrapPanel { Margin = new Thickness(5) }; controls.Children.Add(dimensions);
             cropButton = Iconize(Button(dimensions, "切り抜き", StartCrop), "切り抜き", CommandIcon("切り抜き"));
             UpdateCropButtons();
-            Iconize(Button(dimensions, "時計回りに90°", () => { CommitEdits(); model?.Rotate(1); UpdateSurface(); Fit(); }), "時計回りに90°", CommandIcon("時計回りに90°"));
+            Iconize(Button(dimensions, "時計回りに90°", () => { CancelCrop(); model?.Rotate(1); UpdateSurface(); Fit(); }), "時計回りに90°", CommandIcon("時計回りに90°"));
             Label(dimensions, "幅"); dimensions.Children.Add(width); Label(dimensions, "高さ"); dimensions.Children.Add(height);
             Label(dimensions, "px"); dimensions.Children.Add(aspect);
             AutomationProperties.SetName(aspect, "縦横比を保つ");
-            Iconize(Button(dimensions, "サイズ変更", () =>
+            resizeButton = Iconize(Button(dimensions, "サイズ変更", () =>
             {
                 if (model == null) return;
+                // 確定時に寸法欄が描き直されるので、先に入力値を取得する。
                 int nextWidth = int.Parse(width.Text), nextHeight = int.Parse(height.Text);
                 VisualEditModel.ValidateDimensions(nextWidth, nextHeight);
                 CommitEdits();
+                CancelCrop();
+                if (model.Frame.Width == nextWidth && model.Frame.Height == nextHeight) return;
                 model.Resize(nextWidth, nextHeight); UpdateSurface(); Fit();
-            }), "サイズ変更", CommandIcon("サイズ変更"));
+            }, commitFirst: false), "サイズ変更", CommandIcon("サイズ変更"));
             controls.Children.Add(centimeters);
             width.TextChanged += (_, _) => { KeepAspect(true); UpdateCentimeters(); };
             height.TextChanged += (_, _) => { KeepAspect(false); UpdateCentimeters(); };
@@ -297,10 +301,27 @@ internal sealed class VisualEditorWindow : Window
         tool.SelectionChanged += (_, _) => { UpdateDrawingHint(); UpdateToolButtons(); };
         highlightMethod.SelectionChanged += (_, _) => { CommitEdits(); CancelDrag(); if (IsFreehandTool) stroke.Text = "14"; };
         highlightMethod.SelectionChanged += (_, _) => UpdateToolButtons();
-        fontSize.TextChanged += (_, _) => UpdateEditAppearance(); stroke.TextChanged += (_, _) => UpdateEditAppearance();
-        color.SelectionChanged += (_, _) => { colorSwatch.Background = new SolidColorBrush(EditorInkColors.At(color.SelectedIndex)); UpdateEditAppearance(); };
+        fontSize.TextChanged += (_, _) =>
+        {
+            if (!syncingFormat && double.TryParse(fontSize.Text, out double size) && size is > 0 and <= 1000)
+                textEditor?.SetSize(size);
+        };
+        stroke.TextChanged += (_, _) => UpdateShapeAppearance();
+        color.SelectionChanged += (_, _) =>
+        {
+            var ink = EditorInkColors.At(color.SelectedIndex);
+            colorSwatch.Background = new SolidColorBrush(ink);
+            if (syncingFormat) return;
+            textEditor?.SetColor(ink);
+            UpdateShapeAppearance();
+        };
         colorSwatch.Background = new SolidColorBrush(EditorInkColors.At(color.SelectedIndex));
-        font.SelectionChanged += (_, _) => UpdateEditAppearance(); bold.Checked += (_, _) => UpdateEditAppearance(); bold.Unchecked += (_, _) => UpdateEditAppearance();
+        font.SelectionChanged += (_, _) =>
+        {
+            if (!syncingFormat && font.SelectedItem is EditorFont selected) textEditor?.SetFamily(selected.Id);
+        };
+        bold.Checked += (_, _) => { if (!syncingFormat) textEditor?.SetBold(true); };
+        bold.Unchecked += (_, _) => { if (!syncingFormat) textEditor?.SetBold(false); };
         PreviewKeyDown += async (_, e) =>
         {
             if (busy) return;
@@ -315,8 +336,7 @@ internal sealed class VisualEditorWindow : Window
             if (e.Key == Key.Escape) { if (cropMode) CancelCrop(); else CancelDrag(); e.Handled = true; }
             if ((Keyboard.Modifiers & ModifierKeys.Control) == 0) return;
             if (e.Key == Key.S) { e.Handled = true; try { await SaveAsync(); } catch (Exception ex) { ShowError(ex); } }
-            if (Keyboard.FocusedElement is TextBox) return;
-            if (model != null && (e.Key is Key.Z or Key.Y)) { ChangeHistory(e.Key == Key.Y); e.Handled = true; }
+            if (e.Key is Key.Z or Key.Y) e.Handled = HandleHistoryKey(e.Key, Keyboard.FocusedElement);
         };
         Closing += (_, e) =>
         {
@@ -375,6 +395,9 @@ internal sealed class VisualEditorWindow : Window
             mark.TextSegments, mark.TextBoxWidth, mark.TextBoxHeight);
         if (mark.TextSegments is { Length: > 0 }) textEditor.SetDefaultFont(mark.FontId, mark.Bold);
         else textEditor.SetFont(mark.FontId, mark.Bold);
+        // 枠を開くための本文・書式の設定を、利用者の最初の取り消し対象にしない。
+        textEditor.Input.IsUndoEnabled = false;
+        textEditor.Input.IsUndoEnabled = true;
         textEditor.AppearanceChanged += SyncInlineFormatting;
         textEditor.SaveRequested += async () => { try { await SaveAsync(); } catch (Exception ex) { ShowError(ex); } };
         textEditor.ZoomRequested += delta => HandleEditorWheel(delta, true, Mouse.GetPosition(viewer));
@@ -412,12 +435,10 @@ internal sealed class VisualEditorWindow : Window
         }
         finally { syncingFormat = false; }
     }
-    private void UpdateEditAppearance()
+    private void UpdateShapeAppearance()
     {
         if (syncingFormat) return;
         var ink = EditorInkColors.At(color.SelectedIndex);
-        if (textEditor != null && double.TryParse(fontSize.Text, out double size) && double.IsFinite(size) && size > 0 && size <= 1000) textEditor.SetAppearance(size, ink);
-        if (textEditor != null) textEditor.SetFont((font.SelectedItem as EditorFont)?.Id ?? "MS Gothic", bold.IsChecked == true);
         if (shapeEditor != null && double.TryParse(stroke.Text, out double weight) && double.IsFinite(weight) && weight > 0 && weight <= 1000) shapeEditor.SetAppearance(weight, ink);
     }
     internal void BeginShape(EditMark mark, int index = -1)
@@ -474,9 +495,23 @@ internal sealed class VisualEditorWindow : Window
     internal int HitShapeForTest(Point point) => HitShape(point);
     internal Button UndoButtonForTest => undo;
     internal Button RedoButtonForTest => redo;
+    internal void ResizeImageForTest(int nextWidth)
+    {
+        width.Text = nextWidth.ToString(CultureInfo.InvariantCulture);
+        resizeButton!.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+    }
+    internal bool HandleHistoryKey(Key key, IInputElement? focus)
+    {
+        // RichTextBoxの入力履歴はWPFに任せ、編集中の項目だけが履歴から消えるのを防ぐ。
+        if (focus is TextBoxBase || model == null) return false;
+        ChangeHistory(key == Key.Y);
+        return true;
+    }
     private void ChangeHistory(bool redoEdit)
     {
         if (model == null) return;
+        if (cropMode) CancelCrop();
+        if (textEditor != null) CommitEdits();
         if (shapeEditor is { } editor)
         {
             if (editor.CancelRotationDrag()) return;

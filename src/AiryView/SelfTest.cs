@@ -622,7 +622,14 @@ public static class SelfTest
         Check(!string.IsNullOrWhiteSpace(selectedPdfText), "PDFの文字情報を選択対象として取得");
         var selectionCanvas = (Canvas)((Grid)((StackPanel)window.FindName("PagesHost")).Children[0]).Children[1];
         Check(selectionCanvas.Children.Count > 0, "PDFの選択範囲を青い層で表示");
-        Check(window.CopySelectedPdfForTest() && Clipboard.GetText() == selectedPdfText, "選択したPDF文字をクリップボードへコピー");
+        var locked = new System.Runtime.InteropServices.COMException("OpenClipboard", unchecked((int)0x800401D0));
+        int attempts = 0;
+        Check(await window.CopySelectedPdfAsync(_ => { if (++attempts == 1) throw locked; }) && attempts == 2,
+            "クリップボードが一時的に使えないときは再試行する");
+        attempts = 0;
+        Check(!await window.CopySelectedPdfAsync(_ => { attempts++; throw locked; }) && attempts == 3
+            && ((TextBlock)window.FindName("Status")).Text.Contains("コピーできません"), "クリップボードの使用中は例外で終了せず通知する");
+        Check(await window.CopySelectedPdfAsync() && Clipboard.GetText() == selectedPdfText, "選択したPDF文字をクリップボードへコピー");
         using (var selectableDocument = new PdfDocument(selectablePath)) Check(selectableDocument.TextCharacters(0).Any(c => !c.RelativeBox.IsEmpty), "PDF文字の画面座標を取得");
         string uiPath = Environment.GetEnvironmentVariable("AIRYVIEW_UI_PDF") ?? fixture;
         using var uiDocument = new PdfDocument(uiPath);
@@ -737,6 +744,14 @@ public static class SelfTest
         FindButtons(window).First(b => b.Content as string == "−").RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         Check(Near(second.Height, oldHeight), "−ボタンも100％で停止");
         Capture(window, "artifacts/continuous-last.png");
+        viewer.ScrollToTop(); window.UpdateLayout();
+        EnterZoom("10"); window.UpdateLayout();
+        EnterZoom("400"); window.UpdateLayout();
+        var visibleSurface = (Grid)host.Children[window.CurrentPdfPageForTest];
+        double visibleTop = visibleSurface.TranslatePoint(new Point(), viewer).Y;
+        Check(visibleTop < viewer.ViewportHeight && visibleTop + visibleSurface.ActualHeight > 0,
+            "複数ページを縮小表示して拡大し直したときに現在ページが画面内にある");
+        EnterZoom("100");
         viewer.ScrollToTop(); await Task.Delay(600); window.UpdateLayout();
         Check(pageNumber.Text == "1", "スクロールで先頭ページへ戻れる");
         using var doc = new PdfDocument(fixture);
@@ -823,13 +838,26 @@ public static class SelfTest
         percentBox.Text = "NaN";
         await print.RefreshAsync();
         Check(!printButton.IsEnabled, "不正な倍率入力で印刷を止める");
+        Check(sideText.Text == "", "無効な設定で前の面番号・倍率を残さない");
         Check(!System.Windows.Input.ApplicationCommands.Print.CanExecute(null, print), "不正な倍率ならCtrl＋Enterの印刷も無効");
         percentBox.Text = "100";
         Check(((FrameworkElement)print.FindName("PosterSettings")).Visibility == Visibility.Collapsed, "通常の印刷で貼り合わせ幅を隠す");
         modeBox.SelectedIndex = 5;
         Check(((FrameworkElement)print.FindName("PosterSettings")).Visibility == Visibility.Visible, "ポスター選択時だけ貼り合わせ幅を表示");
+        ((TextBox)print.FindName("OverlapBox")).Text = "7.5";
         await print.RefreshAsync();
         Check(printButton.IsEnabled, "ポスターのプレビュー更新");
+        var restoredPoster = new PrintWindow(doc, 0, null);
+        Check(((FrameworkElement)restoredPoster.FindName("PosterSettings")).Visibility == Visibility.Visible
+            && ((TextBox)restoredPoster.FindName("OverlapBox")).Text == "7.5", "ポスターを開き直して貼り合わせ幅の表示と値を復元");
+        restoredPoster.Close();
+        doc.LastPrintMode = PrintMode.Booklet;
+        doc.BookletRightBinding = true;
+        var restoredBooklet = new PrintWindow(doc, 0, null);
+        Check(((ComboBox)restoredBooklet.FindName("OrientationBox")).SelectedIndex == 1
+            && ((ComboBox)restoredBooklet.FindName("DuplexBox")).SelectedIndex == 2
+            && ((CheckBox)restoredBooklet.FindName("RightBindingBox")).IsChecked == true, "小冊子の横・両面短辺とじ・右とじを復元");
+        restoredBooklet.Close();
         Capture(print, "artifacts/print-poster.png");
         // 登録済みの物理プリンターもプレビューだけ検証する。印刷ジョブは送らない。
         var printerBox = (ComboBox)print.FindName("PrinterBox");
@@ -924,7 +952,7 @@ public static class SelfTest
             using var forms = new PdfDocument(formPath);
             var metadata = await PdfHelper.RunAsync(new Dictionary<string,object?> { ["operation"]="inspect", ["source"]=formPath, ["password"]="" });
             int expectedFields = metadata.GetProperty("fields").GetArrayLength();
-            var tools = new PdfToolsWindow(forms, 0, _ => { }, _ => Task.CompletedTask) { Owner = window };
+            var tools = new PdfToolsWindow(forms, 0, _ => { }, _ => Task.CompletedTask, window.IsDestinationInUse) { Owner = window };
             tools.Show();
             for (int i = 0; i < 100 && tools.FieldCount < expectedFields; i++) await Task.Delay(100);
             tools.UpdateLayout();
@@ -1075,6 +1103,13 @@ public static class SelfTest
         plan = PrintLayout.Build(doc.SizeMm, [0], paper, printable, new(PrintMode.Poster, 200, 5));
         Check(plan.Count == 9 && Near(plan[0].Items[0].Destination.Width, 420), "200%ポスター分割・倍率維持");
         Check(Near(plan[0].Items[0].Destination.X - plan[1].Items[0].Destination.X, 195), "ポスター5mmの重なり");
+        int PosterCount(double w, double h) => PrintLayout.Build(_ => new Size(420, 297), [0], new Size(w, h),
+            new Rect(0, 0, w, h), new(PrintMode.Poster)).Count;
+        Check(PosterCount(419.989, 297.011) == 1 && PosterCount(420, 296.989) == 1, "原寸A3で用紙寸法の丸め差だけの分割を防ぐ");
+        Check(PosterCount(419.9, 297) == 2 && PosterCount(420, 296.9) == 2, "印刷範囲を実際に超えた原稿は分割する");
+        try { PrintLayout.Build(_ => new Size(420, 297), [0], new Size(210, 210), new Rect(0, 0, 210, 210),
+            new(PrintMode.Poster, 100, 209.9999999999)); Check(false, "分割数の上限"); }
+        catch (ArgumentException) { Check(true, "極端に大きな分割数も整数変換の前に拒否する"); }
         Check(PrintLayout.ParsePages("1-3,5", 5).SequenceEqual([0, 1, 2, 4]), "ページ範囲入力");
         try { PrintLayout.ParsePages("0-8", 5); Check(false, "不正な範囲"); } catch (FormatException) { Check(true, "不正な範囲を拒否"); }
         try { PrintLayout.Build(doc.SizeMm, [0], paper, printable, new(PrintMode.Scale, double.NaN)); Check(false, "不正な倍率"); } catch (ArgumentException) { Check(true, "不正な倍率を拒否"); }

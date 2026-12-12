@@ -38,7 +38,7 @@ internal static class PdfLinkTests
             window.PdfPointerForTest(0, new(.2, 1.0 / 6), new(.5, 1.0 / 6), new(.2, 1.0 / 6)); await Idle();
             Check(Page() == 1, "drag away and back never follows link");
             window.PdfPointerForTest(0, new(.2, 1.0 / 6), new Point(.5, 1.0 / 6)); await Idle();
-            Check(Page() == 1 && window.CopySelectedPdfForTest(), "drag over linked text retains selection and copy");
+            Check(Page() == 1 && await window.CopySelectedPdfAsync(), "drag over linked text retains selection and copy");
             var viewer = (ScrollViewer)window.FindName("Viewer"); double before = viewer.VerticalOffset;
             window.ScrollPdfByWheel(-120); await Idle(); Check(viewer.VerticalOffset > before, "ordinary wheel still scrolls");
             if (!string.IsNullOrEmpty(sample))

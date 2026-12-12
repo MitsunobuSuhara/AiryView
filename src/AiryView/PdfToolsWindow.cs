@@ -22,8 +22,10 @@ public sealed class PdfToolsWindow : Window
     private bool busy;
     internal int FieldCount => inputs.Count;
     internal string StatusMessage => status.Text;
-    public PdfToolsWindow(PdfDocument doc, int currentPage, Action<int> go, Func<string,Task> openPdf)
+    private readonly Func<string, bool> isOpen;
+    public PdfToolsWindow(PdfDocument doc, int currentPage, Action<int> go, Func<string,Task> openPdf, Func<string, bool> isOpen)
     {
+        this.isOpen = isOpen;
         document = doc; page = currentPage; navigate = go; open = openPdf;
         Title = "AiryView — 入力・注釈・検索・署名"; Width = 800; Height = 690; MinWidth = 600; MinHeight = 450;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
@@ -120,6 +122,7 @@ public sealed class PdfToolsWindow : Window
     private async Task Write(Dictionary<string,object?> request, string suffix)
     {
         string? destination = Destination(suffix, request.ContainsKey("values")); if (destination == null) { status.Text = "キャンセルしました。"; return; }
+        if (isOpen(destination)) throw new IOException("開いているファイルには上書きできません。別の名前を指定してください。");
         request["destination"] = destination;
         await PdfHelper.RunAsync(request, document);
         status.Text = "保存しました。保存したPDFを新しいタブで開きます。";

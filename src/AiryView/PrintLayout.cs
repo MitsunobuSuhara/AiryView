@@ -8,6 +8,8 @@ public record PrintOptions(PrintMode Mode, double Percent = 100, double Overlap 
 // 単位はすべてmm。画面のDPIやプリンターのDPIはこの計算へ持ち込まない。
 public static class PrintLayout
 {
+    // Windowsの用紙単位からmmに換算した際の端数を、欠けと分割の両方で許容する。
+    private const double PaperToleranceMm = 0.02;
     public static int[] ParsePages(string text, int count)
     {
         if (string.IsNullOrWhiteSpace(text)) return Enumerable.Range(0, count).ToArray();
@@ -65,11 +67,17 @@ public static class PrintLayout
         {
             double overlap = options.Overlap;
             if (!double.IsFinite(overlap) || overlap < 0 || overlap >= Math.Min(printable.Width, printable.Height)) throw new ArgumentException("重なり幅は0以上、印刷可能な幅・高さ未満にしてください。");
+            int Tiles(double length, double capacity)
+            {
+                double count = Math.Ceiling((length - overlap - PaperToleranceMm) / (capacity - overlap));
+                if (!double.IsFinite(count) || count > 500) throw new ArgumentException("分割数が500枚を超えます。倍率や用紙を見直してください。");
+                return (int)Math.Max(1, count);
+            }
             foreach (int page in pages)
             {
                 Size full = size(page); Rect source = selection ?? new Rect(full); double scale = options.Percent / 100;
-                int cols = Math.Max(1, (int)Math.Ceiling((source.Width * scale - overlap) / (printable.Width - overlap)));
-                int rows = Math.Max(1, (int)Math.Ceiling((source.Height * scale - overlap) / (printable.Height - overlap)));
+                int cols = Tiles(source.Width * scale, printable.Width);
+                int rows = Tiles(source.Height * scale, printable.Height);
                 if ((long)cols * rows + output.Count > 500) throw new ArgumentException("分割数が500枚を超えます。倍率や用紙を見直してください。");
                 for (int row = 0; row < rows; row++) for (int col = 0; col < cols; col++)
                 {
@@ -102,8 +110,7 @@ public static class PrintLayout
         Rect source = selection ?? new Rect(full);
         Rect content = new(placement.Destination.X + source.X * placement.Scale, placement.Destination.Y + source.Y * placement.Scale,
             source.Width * placement.Scale, source.Height * placement.Scale);
-        const double tolerance = 0.02;
-        Rect clip = placement.Clip; clip.Inflate(tolerance, tolerance);
+        Rect clip = placement.Clip; clip.Inflate(PaperToleranceMm, PaperToleranceMm);
         return !clip.Contains(content);
     }
 }

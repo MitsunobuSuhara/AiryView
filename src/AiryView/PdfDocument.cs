@@ -20,6 +20,8 @@ public sealed class PdfDocument : IDisposable
     public bool CanFill { get; }
     public double PrintPercent { get; set; } = 100;
     public PrintMode LastPrintMode { get; set; } = PrintMode.Scale;
+    internal double PosterOverlap { get; set; } = 5;
+    internal bool BookletRightBinding { get; set; }
     internal int WorkerIdForTest => sandbox.ProcessId;
     internal string WorkerInputForTest => System.IO.Path.Combine(sandbox.Folder,"input.pdf");
     public PdfDocument(string path, string? password = null)

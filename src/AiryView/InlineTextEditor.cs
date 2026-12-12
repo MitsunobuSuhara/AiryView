@@ -295,7 +295,7 @@ internal sealed class InlineTextEditor : Border
         fixedHeight = true;
         double left = Canvas.GetLeft(this), top = Canvas.GetTop(this), margin = inset + padding;
         double minWidth = Math.Min(bounds.Width, Math.Max(70 / zoom, Input.FontSize * 3));
-        double minHeight = Input.FontSize * 1.3;
+        double minHeight = Math.Min(Input.MaxHeight, Input.FontSize * 1.3);
         if (index is 0 or 6 or 7)
         {
             double right = left + Width;
@@ -348,21 +348,19 @@ internal sealed class InlineTextEditor : Border
     private void ChangeFontFamily()
     {
         if (syncing || fontPicker.SelectedItem is not EditorFont selected) return;
-        FontId = selected.Id; Input.FontFamily = EditorFonts.Family(FontId); fontIds[Input.FontFamily.Source] = FontId;
-        ApplyFormat(TextElement.FontFamilyProperty, Input.FontFamily); AppearanceChanged?.Invoke();
+        SetFamily(selected.Id); AppearanceChanged?.Invoke();
     }
     private void ChangeSize()
     {
         if (syncing || !double.TryParse(sizePicker.Text, out double size) || !double.IsFinite(size) || size <= 0 || size > 1000) return;
-        Input.FontSize = size; ApplyFormat(TextElement.FontSizeProperty, size); AppearanceChanged?.Invoke();
+        SetSize(size); AppearanceChanged?.Invoke();
     }
     private void ChangeBold()
     {
         if (syncing) return;
-        Input.FontWeight = boldPicker.IsChecked == true ? FontWeights.Bold : FontWeights.Normal;
-        ApplyFormat(TextElement.FontWeightProperty, Input.FontWeight); AppearanceChanged?.Invoke();
+        SetBold(boldPicker.IsChecked == true); AppearanceChanged?.Invoke();
     }
-    private void SetColor(Color color)
+    internal void SetColor(Color color)
     {
         Ink = color; ApplyFormat(TextElement.ForegroundProperty, new SolidColorBrush(color));
         colorSwatch.Background = new SolidColorBrush(color);
@@ -395,10 +393,27 @@ internal sealed class InlineTextEditor : Border
     }
     internal void SetAppearance(double fontSize, Color ink)
     {
+        SetSize(fontSize);
+        SetColor(ink);
+    }
+    internal void SetSize(double fontSize)
+    {
         Input.FontSize = fontSize;
         ApplyFormat(TextElement.FontSizeProperty, fontSize);
-        SetColor(ink);
-        syncing = true; sizePicker.Text = fontSize.ToString(CultureInfo.CurrentCulture); syncing = false;
+        if (!sizePicker.IsKeyboardFocusWithin)
+        {
+            syncing = true; sizePicker.Text = fontSize.ToString(CultureInfo.CurrentCulture); syncing = false;
+        }
+    }
+    internal void SetFamily(string id)
+    {
+        SetDefaultFont(id, Input.FontWeight == FontWeights.Bold);
+        ApplyFormat(TextElement.FontFamilyProperty, Input.FontFamily);
+    }
+    internal void SetBold(bool bold)
+    {
+        SetDefaultFont(FontId, bold);
+        ApplyFormat(TextElement.FontWeightProperty, Input.FontWeight);
     }
     internal void SetFont(string id, bool bold)
     {
@@ -439,7 +454,7 @@ internal sealed class InlineTextEditor : Border
     }
     internal void SelectTextForTest(int start, int length)
     {
-        Run run = Runs(((Paragraph)Input.Document.Blocks.FirstBlock!).Inlines).First();
+        Run run = TextInlines(((Paragraph)Input.Document.Blocks.FirstBlock!).Inlines).OfType<Run>().First();
         Input.Selection.Select(run.ContentStart.GetPositionAtOffset(start)!, run.ContentStart.GetPositionAtOffset(start + length)!);
     }
     private TextSegment[] ReadSegments()
@@ -450,9 +465,14 @@ internal sealed class InlineTextEditor : Border
         {
             if (!first) result.Add(new TextSegment("\n", Ink, Input.FontSize, FontId, Input.FontWeight == FontWeights.Bold));
             first = false;
-            foreach (var run in Runs(paragraph.Inlines))
+            foreach (var inline in TextInlines(paragraph.Inlines))
             {
-                if (run.Text.Length == 0) continue;
+                if (inline is LineBreak)
+                {
+                    result.Add(new TextSegment("\n", Ink, Input.FontSize, FontId, Input.FontWeight == FontWeights.Bold));
+                    continue;
+                }
+                if (inline is not Run run || run.Text.Length == 0) continue;
                 string id = fontIds.GetValueOrDefault(run.FontFamily.Source, FontId);
                 Color color = (run.Foreground as SolidColorBrush)?.Color ?? Ink;
                 result.Add(new TextSegment(run.Text, color, run.FontSize, id, run.FontWeight == FontWeights.Bold));
@@ -460,12 +480,12 @@ internal sealed class InlineTextEditor : Border
         }
         return result.ToArray();
     }
-    private static IEnumerable<Run> Runs(InlineCollection inlines)
+    private static IEnumerable<Inline> TextInlines(InlineCollection inlines)
     {
         foreach (Inline inline in inlines)
         {
-            if (inline is Run run) yield return run;
-            else if (inline is Span span) foreach (Run nested in Runs(span.Inlines)) yield return nested;
+            if (inline is Run or LineBreak) yield return inline;
+            else if (inline is Span span) foreach (var nested in TextInlines(span.Inlines)) yield return nested;
         }
     }
     internal EditMark Mark

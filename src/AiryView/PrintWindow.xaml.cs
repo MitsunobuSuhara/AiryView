@@ -27,6 +27,8 @@ public partial class PrintWindow : Window
         WindowTitleBar.Install(this);
         PercentBox.Text = doc.PrintPercent.ToString(CultureInfo.InvariantCulture);
         ModeBox.SelectedIndex = (int)doc.LastPrintMode;
+        OverlapBox.Text = doc.PosterOverlap.ToString(CultureInfo.InvariantCulture);
+        RightBindingBox.IsChecked = doc.BookletRightBinding;
         RegionBox.IsEnabled = region.HasValue; RegionBox.IsChecked = region.HasValue;
         printer.OriginAtMargins = false;
         printer.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
@@ -37,6 +39,11 @@ public partial class PrintWindow : Window
         LoadPapers();
         Size sourceSize = doc.SizeMm(page);
         OrientationBox.SelectedIndex = sourceSize.Width > sourceSize.Height ? 1 : 0;
+        if (doc.LastPrintMode == PrintMode.Booklet)
+        {
+            OrientationBox.SelectedIndex = 1;
+            DuplexBox.SelectedIndex = 2;
+        }
         previewTimer.Tick += (_, _) => { previewTimer.Stop(); Refresh(); };
         ready = true;
         UpdatePaperControls();
@@ -88,7 +95,6 @@ public partial class PrintWindow : Window
     {
         if (!ready || printing) return;
         UpdatePaperControls();
-        PosterSettings.Visibility = ModeBox.SelectedIndex == (int)PrintMode.Poster ? Visibility.Visible : Visibility.Collapsed;
         previewReady = false; ++previewVersion; ++settingsVersion; PrintButton.IsEnabled = false;
         Warning.Text = "プレビューを更新しています…";
         previewTimer.Stop(); previewTimer.Start();
@@ -96,6 +102,7 @@ public partial class PrintWindow : Window
     private bool MatchOriginal => MatchOriginalBox.IsChecked == true && ModeBox.SelectedIndex is 0 or 1;
     private void UpdatePaperControls()
     {
+        PosterSettings.Visibility = ModeBox.SelectedIndex == (int)PrintMode.Poster ? Visibility.Visible : Visibility.Collapsed;
         MatchOriginalBox.IsEnabled = ModeBox.SelectedIndex is 0 or 1;
         FixedPaperSettings.Visibility = MatchOriginal ? Visibility.Collapsed : Visibility.Visible;
     }
@@ -184,6 +191,8 @@ public partial class PrintWindow : Window
             sheets = printPlan.Select(s => s.Layout).ToList();
             document.PrintPercent = percent;
             document.LastPrintMode = activeMode;
+            if (activeMode == PrintMode.Poster) document.PosterOverlap = options.Overlap;
+            if (activeMode == PrintMode.Booklet) document.BookletRightBinding = options.RightBinding;
             side = 0;
             bool clipped = activeMode != PrintMode.Poster && sheets.SelectMany(x => x.Items).Any(p => PrintLayout.IsClipped(p, document.SizeMm(p.Page), activeRegion));
             int paperCount = DuplexBox.SelectedIndex == 0 ? sheets.Count : (sheets.Count + 1) / 2;
@@ -198,7 +207,13 @@ public partial class PrintWindow : Window
             PrintButton.IsEnabled = document.CanPrint;
             if (!document.CanPrint) Warning.Text = "このPDFは高品質の印刷が制限されています。";
         }
-        catch (Exception ex) { if (settings != settingsVersion || !ready) return; Warning.Text = ex.Message; sheets = []; printPlan = []; Summary.Text = ""; Preview.Children.Clear(); }
+        catch (Exception ex)
+        {
+            if (settings != settingsVersion || !ready) return;
+            ++previewVersion; previewReady = false;
+            Warning.Text = ex.Message; sheets = []; printPlan = [];
+            Summary.Text = SideLabel.Text = ""; Preview.Children.Clear();
+        }
     }
     private async Task ShowSide()
     {

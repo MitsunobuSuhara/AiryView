@@ -239,6 +239,25 @@ internal static class VisualEditorTests
         Check(!preview.CropModeForTest && preview.CurrentModelForTest!.Frame.Width == 50 && preview.CurrentModelForTest.Frame.Height == 35, "crop changes image only after explicit confirmation");
         Check(preview.CentimeterTextForTest.Contains("1.32 cm") && preview.CentimeterTextForTest.Contains("0.93 cm"), "centimeter estimate updates after clip confirmation");
         preview.CurrentModelForTest!.Undo(); preview.RefreshForTest();
+        preview.BeginShape(new("line", new(5, 5), new(100, 70), "", Colors.Black, 3));
+        preview.ResizeImageForTest(60);
+        Check(preview.CurrentModelForTest.Frame is { Width: 60, Height: 40 }, "未確定の図形があっても指定した寸法でサイズ変更");
+        preview.StartCropForTest(); preview.SetCropSelectionForTest(new Rect(10, 10, 30, 20));
+        preview.UndoButtonForTest.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+        Check(!preview.CropModeForTest && preview.CropSelectionForTest == null
+            && preview.CurrentModelForTest.Frame is { Width: 120, Height: 80, Marks.Length: 1 },
+            "サイズ変更を戻すと切り抜き枠が消え、元の図形を編集できる");
+        preview.CurrentModelForTest.Undo(); preview.RefreshForTest();
+        var smallText = new InlineTextEditor(new Point(5, 5), "前", 14, Colors.Black, 1,
+            new Size(120, 80), () => { }, () => { });
+        var shortParagraph = (Paragraph)smallText.Input.Document.Blocks.FirstBlock!;
+        shortParagraph.Inlines.Add(new Span(new LineBreak()));
+        shortParagraph.Inlines.Add(new Run("後"));
+        Check(smallText.Mark.Text == "前\n後", "Shift+Enterの改行を保持");
+        smallText.SetAppearance(100, Colors.Black);
+        smallText.BeginDragForTest(new Point(10, 10));
+        smallText.DragToForTest(new Point(10, 20), 5); smallText.EndDragForTest();
+        Check(smallText.Input.Height > 0 && smallText.Input.Height <= smallText.Input.MaxHeight, "小さい画像で文字を拡大後も下端を調整できる");
         var range = preview.HighlightForTest(false, new(20, 20), new(80, 40));
         Check(range.Kind == "highlight" && range.StrokePoints == null && range.Color == Colors.Yellow, "image range highlight uses a rectangle");
         var freehandPreview = preview.HighlightForTest(true, new(20, 20), new(50, 25), new(80, 40));
@@ -472,6 +491,11 @@ internal static class VisualEditorTests
         Check(reopened.Mark.TextSegments is { Length: > 1 } restored && restored.Any(part => part.Text == "赤" && part.Size == 24 && part.Color == Colors.Red)
             && restored.Any(part => part.Text == "青" && part.Size == 18 && part.Color == Colors.Black),
             "reopening one text box preserves mixed character formatting");
+        pendingText.Input.CaretPosition = pendingText.Input.Document.ContentEnd;
+        preview.SelectColorForTest(4);
+        Check(pendingText.Mark.TextSegments!.Select(p => p.Size).SequenceEqual([24d, 18d])
+            && pendingText.Mark.TextSegments!.All(p => p.Color == preview.SelectedColorForTest), "上部の色変更で混在する文字サイズを保持");
+        preview.SelectColorForTest(0);
         pendingText!.PlainText = "入力中";
         Check(!pendingText.PaletteOpenForTest, "typing hides the formatting palette");
         preview.HandleEditorWheel(120, true, new Point(100, 100));
@@ -481,6 +505,26 @@ internal static class VisualEditorTests
         var editedModel = preview.CurrentModelForTest!;
         Check(editedModel.Frame.Marks[0].FontId == "shippori" && editedModel.Frame.Marks[0].Bold, "inline text retains selected font and bold style");
         Check(editedModel.Frame.Marks.Length == 1 && editedModel.Frame.Marks[0].Text.Contains("二行目"), "inline text box commits multiline text");
+        preview.BeginText(new Point(12, 12));
+        var activeInput = preview.ActiveTextEditor!.Input;
+        await preview.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+        Check(!activeInput.CanUndo && !activeInput.CanRedo, "再編集直後の文字枠に初期設定の履歴を含めない");
+        string initialText = preview.ActiveTextEditor.PlainText;
+        activeInput.SelectAll();
+        activeInput.Selection.Text = "置換";
+        Check(activeInput.Undo() && preview.ActiveTextEditor.PlainText == initialText
+            && activeInput.Redo() && preview.ActiveTextEditor.PlainText == "置換", "入力した文字だけを元に戻してやり直す");
+        Check(!preview.HandleHistoryKey(System.Windows.Input.Key.Z, activeInput)
+            && !preview.HandleHistoryKey(System.Windows.Input.Key.Y, activeInput)
+            && editedModel.Frame.Marks.Length == 1, "文字入力の元に戻す・やり直すは図形の履歴から独立");
+        preview.ActiveTextEditor.PlainText = "履歴テスト";
+        Check(preview.HandleHistoryKey(System.Windows.Input.Key.Z, preview.ActiveTextEditor)
+            && preview.ActiveTextEditor == null && editedModel.Frame.Marks[0].Text.Contains("二行目"),
+            "文字枠を選んで戻した後は古い編集位置を使わない");
+        preview.CommitEdits();
+        var previousFrame = editedModel.Frame;
+        editedModel.Replace(0, previousFrame.Marks[0] with { TextSegments = [.. previousFrame.Marks[0].TextSegments!] });
+        Check(editedModel.Frame == previousFrame && editedModel.CanRedo, "同じ文字と書式の再確定でやり直し履歴を失わない");
         preview.SelectToolForTest("ハイライト");
         Check(preview.HitTextForTest(new Point(12, 12)) == 0, "text stays selectable while highlight is the active tool");
         preview.SelectToolForTest("文字");

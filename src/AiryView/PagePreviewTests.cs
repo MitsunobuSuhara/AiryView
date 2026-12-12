@@ -13,7 +13,20 @@ internal static class PagePreviewTests
         var main = new MainWindow();
         try
         {
-            main.Show(); main.WindowState = WindowState.Normal; main.Width = 1180; main.Height = 840; await main.OpenPathsAsync([path]); ThemeManager.Apply(AppTheme.Modern);
+            main.Show(); main.WindowState = WindowState.Normal; main.Width = 1180; main.Height = 840;
+            Directory.CreateDirectory("artifacts/page-preview-tests");
+            string other = Path.GetFullPath("artifacts/page-preview-tests/other.pdf");
+            File.Copy(path, other, true);
+            await main.OpenPathsAsync([other, path]); ThemeManager.Apply(AppTheme.Modern);
+            if (main.SaveCurrentPdfForTest(other)) throw new Exception("別タブのPDFに上書きできた");
+            var tabs = (TabControl)main.FindName("Tabs");
+            var background = (TabItem)tabs.Items[0];
+            var pageImage = (Image)((Grid)((Panel)main.FindName("PagesHost")).Children[0]).Children[0];
+            pageImage.Source = null;
+            var rendering = main.RenderVisibleForTest();
+            ((StackPanel)background.Header).Children.OfType<Button>().Single().RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            await rendering;
+            if (pageImage.Source == null) throw new Exception("別のタブを閉じたことで描画が中断された");
             main.TogglePagePreviewForTest();
             for (int i = 0; i < 600 && main.PagePreviewCountForTest < 3; i++) await Task.Delay(50);
             var items = (StackPanel)main.FindName("PagePreviewItems");
@@ -30,11 +43,28 @@ internal static class PagePreviewTests
             if (main.CurrentPdfPageForTest != 2) throw new Exception("ページ移動が失敗");
             var tip = (ToolTip)image.ToolTip; tip.IsOpen = true; await Task.Delay(150); main.UpdateLayout();
             if (!tip.IsOpen || Find<Image>(tip).First().Source != image.Source) throw new Exception("鮮明な拡大画像を表示できない");
-            Directory.CreateDirectory("artifacts/page-preview-tests");
             Capture(main, "sidebar"); Capture(tip, "hover"); tip.IsOpen = false;
+            ((Button)main.FindName("RotationControls")).RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+            if (!main.SaveCurrentPdfForTest("artifacts/page-preview-tests/rotated.pdf")) throw new Exception("回転後の保存が失敗");
+            for (int i = 0; i < 600 && main.PagePreviewCountForTest < 3; i++) await Task.Delay(50);
+            var rotatedImage = (Image)((StackPanel)((Button)items.Children[2]).Content).Children[0];
+            var rotated = (BitmapSource)rotatedImage.Source;
+            if (rotated == bitmap || Math.Sign(rotated.PixelWidth - rotated.PixelHeight) != -Math.Sign(bitmap.PixelWidth - bitmap.PixelHeight)
+                || ((StackPanel)((ToolTip)rotatedImage.ToolTip).Content).Children.OfType<Image>().Single().Source != rotated)
+                throw new Exception("回転後の一覧・拡大画像が旧向きのまま");
+            rotatedImage.BringIntoView();
+            await main.RenderVisibleForTest();
+            await main.Dispatcher.InvokeAsync(() => { }, System.Windows.Threading.DispatcherPriority.ApplicationIdle);
+            var rotatedPage = (Image)((Grid)((Panel)main.FindName("PagesHost")).Children[2]).Children[0];
+            if (rotatedPage.Source is not BitmapSource page
+                || Math.Sign(page.PixelWidth - page.PixelHeight) != Math.Sign(rotated.PixelWidth - rotated.PixelHeight))
+                throw new Exception("回転後の本文と縮小一覧が一致しない");
+            Capture(main, "rotated");
             main.TogglePagePreviewForTest();
             if (main.PagePreviewVisibleForTest) throw new Exception("一覧が閉じない");
-            File.WriteAllText("artifacts/page-preview-test-results.txt", "PASS: 高解像度・幅変更・ページ移動・拡大表示・一覧終了");
+            File.WriteAllLines("artifacts/page-preview-test-results.txt",
+                ["PASS: 別タブのPDFへの上書きを防止", "PASS: 別タブを閉じても描画を継続",
+                 "PASS: 高解像度・幅変更・ページ移動・拡大表示・一覧終了", "PASS: 回転後に縮小一覧と拡大画像も更新"]);
         }
         finally
         {

@@ -39,7 +39,11 @@ internal sealed class VisualEditModel
     internal void Replace(int index, EditMark? mark)
     {
         if (index < 0 || index >= Frame.Marks.Length) throw new ArgumentOutOfRangeException(nameof(index));
-        if (mark == Frame.Marks[index]) return;
+        var previous = Frame.Marks[index];
+        if (mark == previous) return;
+        // 再編集で文字列の配列が作り直されても、内容が同じなら履歴を増やさない。
+        if (mark?.TextSegments is { } segments && previous.TextSegments is { } oldSegments
+            && mark with { TextSegments = oldSegments } == previous && segments.SequenceEqual(oldSegments)) return;
         var marks = Frame.Marks.ToList();
         if (mark == null) marks.RemoveAt(index); else marks[index] = mark;
         Change(Frame with { Marks = marks.ToArray() });

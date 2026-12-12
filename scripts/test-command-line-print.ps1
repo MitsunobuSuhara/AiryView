@@ -34,4 +34,16 @@ foreach ($caseName in @('missing-file','invalid-printer','existing-output')) {
 $code = Run-PrintCase @('--print',$SourcePdf,'--result',$SourcePdf)
 if ($code -eq 0 -or (Get-FileHash -LiteralPath $SourcePdf).Hash -ne $sourceHash) { throw 'Input protection failed' }
 Write-Output 'PASS input protection'
+$unsent = Join-Path $testRoot 'must-not-print.pdf'
+foreach ($caseName in @('missing-parent', 'existing-result')) {
+    $result = Join-Path $testRoot 'missing\result.json'
+    if ($caseName -eq 'existing-result') {
+        $result = Join-Path $testRoot 'keep.json'
+        [IO.File]::WriteAllText($result, 'keep')
+    }
+    $code = Run-PrintCase @('--print',$SourcePdf,'--printer','Microsoft Print to PDF','--output',$unsent,'--result',$result)
+    if ($code -eq 0 -or (Test-Path -LiteralPath $unsent)) { throw ('Printed without a new result file: '+$caseName) }
+    if ($caseName -eq 'existing-result' -and [IO.File]::ReadAllText($result) -ne 'keep') { throw 'Overwrote existing result' }
+    Write-Output ('PASS '+$caseName)
+}
 Write-Output ('Results: '+$testRoot)

@@ -15,6 +15,47 @@ internal static class TextFileTests
             results.Add("PASS: " + label);
         }
         Encoding.RegisterProvider(CodePagesEncodingProvider.Instance);
+        var tabs = new MainWindow();
+        tabs.Show();
+        await tabs.NewTextAsync();
+        var shared = (TextBox)tabs.FindName("TextEditor");
+        shared.SelectedText = "最初の文書";
+        string first = Path.Combine(folder, "first.txt");
+        Check(tabs.SaveTextToPathForTest(first), "最初の文書を保存");
+        await tabs.NewTextAsync();
+        tabs.UpdateLayout();
+        Check(!shared.CanUndo && !shared.CanRedo && shared.Text == "", "新しいタブで別の文書を元に戻せない");
+        shared.SelectedText = "次の文書";
+        Check(shared.Undo() && shared.Text == "" && shared.Redo() && shared.Text == "次の文書", "現在の文書の元に戻す・やり直す");
+        string log = Path.Combine(folder, "keep.log");
+        File.WriteAllText(log, "元のログ");
+        Check(!tabs.SaveTextToPathForTest(log) && File.ReadAllText(log) == "元のログ", "閲覧専用の拡張子への別名保存を拒否");
+        shared.AppendText("を追記");
+        string second = Path.Combine(folder, "second.txt");
+        Check(tabs.SaveTextToPathForTest(second) && File.ReadAllText(second) == "次の文書を追記", "保存を断った後の追記を保持");
+        shared.Text = "最初の文書";
+        await tabs.OpenPathsAsync([first]);
+        Check(!shared.CanUndo && !shared.CanRedo, "同じ本文のタブを選んでも履歴を混在させない");
+        await tabs.OpenPathsAsync([second]);
+        shared.Text = File.ReadAllText(second);
+        string legacy = Path.Combine(folder, "duplicate-code.csv");
+        string legacyCopy = Path.Combine(folder, "duplicate-code-2.csv");
+        byte[] bytes = [0xED, 0x40];
+        File.WriteAllBytes(legacy, bytes);
+        await tabs.OpenPathsAsync([legacy]);
+        Check(tabs.SaveTextForTest() && File.ReadAllBytes(legacy).SequenceEqual(bytes), "未編集のShift-JIS拡張文字を再符号化しない");
+        using (File.Open(legacy, FileMode.Open, FileAccess.Read, FileShare.None))
+            Check(tabs.SaveTextToPathForTest(legacyCopy) && File.ReadAllBytes(legacyCopy).SequenceEqual(bytes),
+                "元ファイルのロック中も未編集のShift-JIS拡張文字を別名保存");
+        shared.AppendText("追記");
+        Check(tabs.SaveTextForTest() && tabs.SaveTextForTest()
+            && File.ReadAllText(legacyCopy, Encoding.GetEncoding(932)) == "纊追記", "編集後の再保存で変更前に戻らない");
+        string markdown = Path.Combine(folder, "note.md");
+        File.WriteAllText(markdown, "# 文書");
+        await tabs.OpenPathsAsync([markdown]);
+        Check(!tabs.SaveTextToPathForTest(Path.Combine(folder, "note.txt"))
+            && tabs.SaveTextToPathForTest(Path.Combine(folder, "note.MARKDOWN")), "Markdownの別名保存は同形式のみ許可");
+        tabs.Close();
         Check(MainWindow.DecodeText([0xED, 0x40]).Text == "纊", "WindowsのShift-JIS拡張文字を読み込む");
         try { MainWindow.DecodeText([0x81]); throw new Exception("不完全なShift-JIS文字を受理"); }
         catch (IOException) { Check(true, "途中で切れたShift-JIS文字の読み込みを拒否"); }

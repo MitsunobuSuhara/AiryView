@@ -66,9 +66,16 @@ internal static class ThemeTests
             await System.Windows.Threading.Dispatcher.Yield(System.Windows.Threading.DispatcherPriority.ApplicationIdle);
             var center = button.PointToScreen(new Point(button.ActualWidth / 2, button.ActualHeight / 2));
             System.Windows.Forms.Cursor.Position = new System.Drawing.Point((int)center.X, (int)center.Y);
+            System.Windows.Input.Mouse.Synchronize();
             for (int i = 0; i < 50 && !button.IsMouseOver; i++) await Task.Delay(20);
             var chrome = (Border)button.Template.FindName(chromeName, button);
             var text = Descendants<TextBlock>(button).Where(block => !string.IsNullOrWhiteSpace(block.Text)).ToArray();
+            if (!button.IsMouseOver && window != null)
+            {
+                Capture(window, "hover-failure");
+                File.WriteAllText("artifacts/theme-tests/hover-failure.txt",
+                    $"{label} target={center} mouse={System.Windows.Forms.Cursor.Position} active={window.IsActive} state={window.WindowState} over={System.Windows.Input.Mouse.DirectlyOver?.GetType().Name}");
+            }
             Check(button.IsMouseOver, label + "にマウスを重ねる");
             Check(text.Length > 0 && text.All(block => Readable(block.Foreground, chrome.Background)),
                 label + "のホバー文字のコントラストが4.5以上");
@@ -107,7 +114,7 @@ internal static class ThemeTests
         var originalImage = Pixels(imageEditor.CurrentModelForTest!.Render());
         var originalPdf = Pixels(pdfEditor.CurrentModelForTest!.Render());
         var print = new PrintWindow(pdf, 0, null); print.Show();
-        var tools = new PdfToolsWindow(pdf, 0, _ => { }, _ => Task.CompletedTask); tools.Show();
+        var tools = new PdfToolsWindow(pdf, 0, _ => { }, _ => Task.CompletedTask, _ => false); tools.Show();
         foreach (var theme in new[] { AppTheme.Modern, AppTheme.Classic, AppTheme.Modern })
         {
             ThemeManager.Apply(theme); await Task.Delay(350);

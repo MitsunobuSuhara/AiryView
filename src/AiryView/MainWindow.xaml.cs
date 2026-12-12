@@ -41,6 +41,7 @@ public partial class MainWindow : Window
         public int? TokenCount, SelectedTokenCount;
         public double Zoom = 1;
         public byte[]? FileHash;
+        public byte[]? OriginalCodes;
     }
     private TabState? Current => (Tabs.SelectedItem as TabItem)?.Tag as TabState;
     private TextTabState? CurrentText => (Tabs.SelectedItem as TabItem)?.Tag as TextTabState;
@@ -245,6 +246,12 @@ public partial class MainWindow : Window
     };
     private TabItem? FindOpenTab(string path) => Tabs.Items.Cast<TabItem>().FirstOrDefault(tab =>
         StatePath(tab.Tag) is { } openPath && string.Equals(System.IO.Path.GetFullPath(openPath), path, StringComparison.OrdinalIgnoreCase));
+    internal bool IsDestinationInUse(string path) => IsDestinationInUse(path, null);
+    private bool IsDestinationInUse(string path, TextTabState? owner)
+    {
+        string fullPath = System.IO.Path.GetFullPath(path);
+        return pendingOpens.ContainsKey(fullPath) || FindOpenTab(fullPath) is { } tab && tab.Tag != owner;
+    }
     internal string? CurrentPathForTest => StatePath((Tabs.SelectedItem as TabItem)?.Tag);
     internal int TabCountForTest => Tabs.Items.Count;
     internal int PdfRenderCountForTest { get; private set; }
@@ -355,7 +362,8 @@ public partial class MainWindow : Window
             // 文章・データはTextBoxで表示し、Markdownだけ整形表示を先に作る。
             bool editable = !TextFileFormats.IsMarkdown(path);
             var document = editable ? LightweightTextRenderer.BuildPlain("") : LightweightTextRenderer.Build(text);
-            var reader = new TextTabState(path, document, text, loaded.Encoding, editable) { FileHash = loaded.Hash };
+            var reader = new TextTabState(path, document, text, loaded.Encoding, editable)
+                { FileHash = loaded.Hash, OriginalCodes = loaded.OriginalCodes };
             var readerTab = CreateTab(System.IO.Path.GetFileName(path), path, reader);
             opening = true; Tabs.Items.Add(readerTab); Tabs.SelectedItem = readerTab; opening = false;
             await RenderCurrent();
@@ -498,14 +506,24 @@ public partial class MainWindow : Window
         canvas.Flush();
         return CopySkiaBitmap(bitmap);
     }
-    private static async Task<(string Text, Encoding Encoding, byte[] Hash)> ReadTextAsync(string path)
+    private static async Task<(string Text, Encoding Encoding, byte[] Hash, byte[]? OriginalCodes)> ReadTextAsync(string path)
     {
         if (new FileInfo(path).Length > MaxTextBytes) throw new IOException("文章ファイルが大きすぎます（上限64MB）。");
         byte[] bytes = await File.ReadAllBytesAsync(path);
         return await Task.Run(() =>
         {
             var decoded = DecodeText(bytes);
-            return (decoded.Text, decoded.Encoding, SHA256.HashData(bytes));
+            // CP932の重複符号は文字列から元に戻せない。該当する文書だけ読込時のバイト列を保持する。
+            byte[]? originalCodes = null;
+            if (decoded.Encoding.CodePage == 932 && !TextFileFormats.IsLog(path))
+            {
+                try
+                {
+                    if (!decoded.Encoding.GetBytes(decoded.Text).AsSpan().SequenceEqual(bytes)) originalCodes = bytes;
+                }
+                catch (EncoderFallbackException) { originalCodes = bytes; }
+            }
+            return (decoded.Text, decoded.Encoding, SHA256.HashData(bytes), originalCodes);
         });
     }
     [DllImport("kernel32.dll")]
@@ -552,6 +570,7 @@ public partial class MainWindow : Window
         var state = Current;
         var textDocument = CurrentText;
         var image = CurrentImage;
+        bool changedDocument = displayedState as TextTabState != textDocument;
         displayedState = (object?)image ?? textDocument;
         VisualEditButton.Visibility = state != null || image != null ? Visibility.Visible : Visibility.Collapsed;
         VisualEditButton.IsEnabled = image != null || state?.Document.CanEdit == true;
@@ -585,7 +604,18 @@ public partial class MainWindow : Window
         if (textDocument?.IsMarkdown == true && !textDocument.SourceMode)
             textDocument.Document.SetResourceReference(System.Windows.Documents.TextElement.ForegroundProperty, "AiryEditorForeground");
         MarkdownViewer.Document = textDocument?.IsMarkdown == true && !textDocument.SourceMode ? textDocument.Document : null;
-        if (textDocument?.ShowEditor == true && TextEditor.Text != textDocument.LiveText) { opening = true; TextEditor.Text = textDocument.LiveText; opening = false; }
+        // 同じ本文でも別のタブの「元に戻す」で前の文書を取り出せないようにする。
+        if (changedDocument || textDocument?.ShowEditor == true && TextEditor.Text != textDocument.LiveText)
+        {
+            bool undoEnabled = TextEditor.IsUndoEnabled;
+            opening = true;
+            try
+            {
+                TextEditor.IsUndoEnabled = false;
+                TextEditor.Text = textDocument?.ShowEditor == true ? textDocument.LiveText : "";
+            }
+            finally { TextEditor.IsUndoEnabled = undoEnabled; opening = false; }
+        }
         TextEditor.TextWrapping = textDocument?.Wrap == true ? TextWrapping.Wrap : TextWrapping.NoWrap;
         TextEditor.HorizontalScrollBarVisibility = textDocument?.Wrap == true ? ScrollBarVisibility.Disabled : ScrollBarVisibility.Auto;
         if (textDocument?.ShowEditor == true) UpdateTextSmartStatus();
@@ -688,15 +718,16 @@ public partial class MainWindow : Window
     private void ViewerScrolled(object sender, ScrollChangedEventArgs e)
     {
         if (changingLayout || Current is not { } state || pageViews.Count == 0) return;
-        state.ScrollOffset = Viewer.VerticalOffset;
-        if (!changingLayout)
-        {
-            double marker = Math.Min(200, Viewer.ViewportHeight / 3);
-            int page = pageViews.FindIndex(v => v.Surface.TranslatePoint(new Point(0, v.Surface.Height), Viewer).Y > marker);
-            if (page >= 0 && page != state.Page) { state.Page = page; }
-            UpdatePageInfo();
-        }
+        UpdateScrolledPage(state);
         zoomTimer.Stop(); zoomTimer.Start();
+    }
+    private void UpdateScrolledPage(TabState state)
+    {
+        state.ScrollOffset = Viewer.VerticalOffset;
+        double marker = Math.Min(200, Viewer.ViewportHeight / 3);
+        int page = pageViews.FindIndex(v => v.Surface.TranslatePoint(new Point(0, v.Surface.Height), Viewer).Y > marker);
+        if (page >= 0) state.Page = page;
+        UpdatePageInfo();
     }
     private async Task RenderVisible()
     {
@@ -845,7 +876,7 @@ public partial class MainWindow : Window
         Viewer.ScrollToHorizontalOffset(Viewer.HorizontalOffset + moved.X - point.X);
         Viewer.ScrollToVerticalOffset(Viewer.VerticalOffset + moved.Y - point.Y);
         Viewer.UpdateLayout(); changingLayout = false;
-        state.ScrollOffset = Viewer.VerticalOffset;
+        UpdateScrolledPage(state);
         zoomTimer.Stop(); zoomTimer.Start();
     }
     private void ZoomImage(ImageTabState state, double factor, Point? anchor)
@@ -1120,10 +1151,31 @@ public partial class MainWindow : Window
         first = Math.Clamp(first, 0, characters.Count - 1); last = Math.Clamp(last, first, characters.Count - 1);
         pageViews[page].Characters = characters; selectionAnchor = first; UpdatePdfSelection(pageViews[page], last); return selectedPdfText;
     }
-    internal bool CopySelectedPdfForTest()
+    internal async Task<bool> CopySelectedPdfAsync(Action<string>? write = null)
     {
-        if (string.IsNullOrEmpty(selectedPdfText)) return false;
-        Clipboard.SetText(selectedPdfText); return Clipboard.GetText() == selectedPdfText;
+        string text = selectedPdfText;
+        if (text.Length == 0) return false;
+        write ??= Clipboard.SetText;
+        for (int attempt = 0; ; attempt++)
+        {
+            try
+            {
+                write(text);
+                Status.Text = $"{text.Length}文字をコピーしました。";
+                return true;
+            }
+            catch (ExternalException ex)
+            {
+                // クリップボードを開けない場合だけ短時間再試行する。
+                if (ex.HResult != unchecked((int)0x800401D0) || attempt >= 2)
+                {
+                    Status.Text = "コピーできませんでした。少し待ってからもう一度お試しください。";
+                    return false;
+                }
+                await Task.Delay(50);
+                if (windowClosed || selectedPdfText != text) return false;
+            }
+        }
     }
     internal void PdfPointerForTest(int page, Point downRelative, params Point[] positions)
     {
@@ -1160,6 +1212,7 @@ public partial class MainWindow : Window
         try
         {
             state.Document.Rotate(state.Page, delta);
+            if (previewCache.TryGetValue(state, out var cache)) cache.Remove(state.Page);
             UpdateTabTitle(state); await RenderCurrent();
         }
         catch (Exception ex) { Error(ex); }
@@ -1173,7 +1226,17 @@ public partial class MainWindow : Window
     {
         var dialog = new Microsoft.Win32.SaveFileDialog { Filter = "PDFファイル|*.pdf", FileName = System.IO.Path.GetFileNameWithoutExtension(state.Document.Path) + "_編集.pdf", OverwritePrompt = true };
         if (dialog.ShowDialog(this) != true) return false;
-        try { state.Document.SaveCopy(dialog.FileName); UpdateTabTitle(state); Status.Text = $"保存しました: {dialog.FileName}"; return true; }
+        return SavePdfCopy(state, dialog.FileName);
+    }
+    internal bool SaveCurrentPdfForTest(string path) => Current is { } state && SavePdfCopy(state, path);
+    private bool SavePdfCopy(TabState state, string destination)
+    {
+        if (IsDestinationInUse(destination))
+        {
+            Status.Text = "開いているファイルには上書きできません。別の名前を指定してください。";
+            return false;
+        }
+        try { state.Document.SaveCopy(destination); UpdateTabTitle(state); Status.Text = $"保存しました: {destination}"; return true; }
         catch (Exception ex) { Error(ex); return false; }
     }
     private void SaveClick(object s, RoutedEventArgs e)
@@ -1204,25 +1267,36 @@ public partial class MainWindow : Window
     {
         try
         {
-            string fullDestination = System.IO.Path.GetFullPath(destination);
-            if (pendingOpens.ContainsKey(fullDestination) || FindOpenTab(fullDestination) is { } other && other.Tag != state)
+            destination = System.IO.Path.GetFullPath(destination);
+            if (IsDestinationInUse(destination, state))
             {
                 Status.Text = "保存先を別のタブで開いています。別の名前を指定してください。";
                 return false;
             }
+            var format = TextFileFormats.SaveFormat(state.Path);
+            if (!TextFileFormats.Supports(destination) || TextFileFormats.IsLog(destination)
+                || TextFileFormats.SaveFormat(destination).Extension != format.Extension)
+            {
+                Status.Text = $"元の文書と同じ形式（{format.Extension}）で保存してください。";
+                return false;
+            }
             if (HasExternalTextChange(state, destination) &&
                 MessageBox.Show(this, "このファイルは別のアプリで変更されています。AiryViewの内容で上書きしますか？", "外部で変更されています", MessageBoxButton.YesNo, MessageBoxImage.Warning) != MessageBoxResult.Yes) return false;
-            string folder = System.IO.Path.GetDirectoryName(System.IO.Path.GetFullPath(destination))!;
+            string folder = System.IO.Path.GetDirectoryName(destination)!;
             Directory.CreateDirectory(folder);
             string temporary = System.IO.Path.Combine(folder, "." + System.IO.Path.GetFileName(destination) + "." + Guid.NewGuid().ToString("N") + ".tmp");
+            byte[] savedHash;
             try
             {
-                File.WriteAllText(temporary, state.LiveText, state.Encoding);
+                if (!state.Dirty && state.OriginalCodes != null) File.WriteAllBytes(temporary, state.OriginalCodes);
+                else File.WriteAllText(temporary, state.LiveText, state.Encoding);
+                using (var written = File.OpenRead(temporary)) savedHash = SHA256.HashData(written);
                 if (File.Exists(destination)) File.Replace(temporary, destination, null);
                 else File.Move(temporary, destination);
             }
             finally { if (File.Exists(temporary)) File.Delete(temporary); }
-            state.Path = destination; state.Text = state.LiveText; state.FileHash = SHA256.HashData(File.ReadAllBytes(destination)); state.Dirty = false; UpdateTextTabTitle(state);
+            if (state.Dirty) state.OriginalCodes = null;
+            state.Path = destination; state.Text = state.LiveText; state.FileHash = savedHash; state.Dirty = false; UpdateTextTabTitle(state);
             foreach (TabItem tab in Tabs.Items) if (tab.Tag == state) tab.ToolTip = destination;
             Status.Text = $"保存しました: {destination}"; return true;
         }
@@ -1330,7 +1404,8 @@ public partial class MainWindow : Window
             closedPaths.Add(path);
             if (closedPaths.Count > 20) closedPaths.RemoveAt(0);
         }
-        ++renderVersion; Tabs.Items.Remove(tab);
+        if (Tabs.SelectedItem == tab) ++renderVersion;
+        Tabs.Items.Remove(tab);
         if (tab.Tag is TabState pdf) { previewCache.Remove(pdf); pdf.Document.Dispose(); }
     }
     private async void RestoreClosedTab(object s, RoutedEventArgs e) => await RestoreClosedTabAsync();
@@ -1389,16 +1464,16 @@ public partial class MainWindow : Window
     private void ToolsClick(object sender, RoutedEventArgs e)
     {
         if (Current is not { } state) return;
-        new PdfToolsWindow(state.Document, state.Page, GoPage, async path => await OpenPathsAsync([path])) { Owner = this }.ShowDialog();
+        new PdfToolsWindow(state.Document, state.Page, GoPage, async path => await OpenPathsAsync([path]), IsDestinationInUse) { Owner = this }.ShowDialog();
     }
     private void VisualEditClick(object sender, RoutedEventArgs e)
     {
         try
         {
             VisualEditorWindow? editor = CurrentImage is { } image
-                ? new VisualEditorWindow(image.Path, image.Image, image.Rotation, path => OpenPathsAsync([path]), path => FindOpenTab(path) != null)
+                ? new VisualEditorWindow(image.Path, image.Image, image.Rotation, path => OpenPathsAsync([path]), IsDestinationInUse)
                 : Current is { Document.CanEdit: true } state
-                    ? new VisualEditorWindow(state.Document, state.Page, path => OpenPathsAsync([path]), path => FindOpenTab(path) != null)
+                    ? new VisualEditorWindow(state.Document, state.Page, path => OpenPathsAsync([path]), IsDestinationInUse)
                     : null;
             if (editor != null) { editor.Owner = this; editor.ShowDialog(); }
         }
@@ -1481,7 +1556,7 @@ public partial class MainWindow : Window
     private void NextTextMatch(object s, RoutedEventArgs e) => MoveTextMatch(1);
     private void CloseTextSearch(object s, RoutedEventArgs e) { ClearTextSearch(); TextSearchBar.Visibility = Visibility.Collapsed; if (CurrentText?.ShowEditor == true) TextEditor.Focus(); else MarkdownViewer.Focus(); }
 
-    private void WindowKeyDown(object s, KeyEventArgs e)
+    private async void WindowKeyDown(object s, KeyEventArgs e)
     {
         if (Keyboard.Modifiers == ModifierKeys.Alt && (e.Key == Key.Z || e.SystemKey == Key.Z)) { ToggleWrap(s, e); e.Handled = true; return; }
         if (e.Key == Key.F3 && CurrentText != null) { if (TextSearchBar.Visibility != Visibility.Visible) ShowTextSearch(); else MoveTextMatch(Keyboard.Modifiers.HasFlag(ModifierKeys.Shift) ? -1 : 1); e.Handled = true; return; }
@@ -1495,7 +1570,12 @@ public partial class MainWindow : Window
         }
         if (Keyboard.Modifiers == ModifierKeys.Control)
         {
-            if (e.Key == Key.C && Current != null && CopySelectedPdfForTest()) { Status.Text = $"{selectedPdfText.Length}文字をコピーしました。"; e.Handled = true; return; }
+            if (e.Key == Key.C && Current != null && selectedPdfText.Length > 0)
+            {
+                e.Handled = true;
+                await CopySelectedPdfAsync();
+                return;
+            }
             if (e.Key is Key.N or Key.T) { NewText(); e.Handled = true; }
             if (e.Key == Key.O) { OpenClick(s, e); e.Handled = true; }
             if (e.Key == Key.P) { PrintClick(s, e); e.Handled = true; }
