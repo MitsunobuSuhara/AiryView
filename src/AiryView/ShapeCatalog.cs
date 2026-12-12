@@ -5,7 +5,7 @@ internal sealed record ShapePreset(string Kind, string Name, string Group, bool 
 /// <summary>ギャラリー、編集、画像・PDF保存で共有する、線幅を付ける前の輪郭。</summary>
 internal static class ShapeCatalog
 {
-    private sealed record Definition(ShapePreset Preset, Func<double, Geometry> Build, bool Adjustable, int QuarterTurns, bool Mirror);
+    private sealed record Definition(Func<double, Geometry> Build, bool Adjustable, int QuarterTurns, bool Mirror);
     private static readonly Dictionary<string, Definition> Definitions = new(StringComparer.Ordinal);
     internal static IReadOnlyList<ShapePreset> All { get; }
 
@@ -18,7 +18,7 @@ internal static class ShapeCatalog
             bool closed = true, int turn = 0, bool mirror = false)
         {
             var preset = new ShapePreset(kind, name, group, closed);
-            Definitions.Add(kind, new(preset, build, adjustable, turn, mirror));
+            Definitions.Add(kind, new(build, adjustable, turn, mirror));
             list.Add(preset);
         }
         void Shape(string kind, string name, string data, bool closed = true, int turn = 0, bool mirror = false)
@@ -59,7 +59,7 @@ internal static class ShapeCatalog
         Shape("chord", "弦", "M50,0 A50,50 0 1 0 100,50 Z");
         Shape("teardrop", "涙形", "M100,0 V50 A50,50 0 1 1 50,0 Z");
         Adjust("frame", "額縁", a => Frame(4 + a*40));
-        Adjust("halfFrame", "半額縁", a => Polygon(0,0, 100,0, 100-(4+38*a),(4+38*a), (4+38*a),(4+38*a), (4+38*a),100-(4+38*a), 0,100));
+        Adjust("halfFrame", "半額縁", a => Polygon(0,0, 100,0, 96-38*a,4+38*a, 4+38*a,4+38*a, 4+38*a,96-38*a, 0,100));
         Adjust("corner", "L 字", a => Polygon(0,0, 8+50*a,0, 8+50*a,92-50*a, 100,92-50*a, 100,100, 0,100));
         Adjust("diagStripe", "斜め縞", a => Polygon(0,90-80*a, 90-80*a,0, 100,0, 0,100));
         Adjust("plus", "十字形", a => Cross(4 + a*38));
@@ -100,7 +100,7 @@ internal static class ShapeCatalog
         Shape("uturnArrow", "U ターン矢印", "M0,100 V42 A42,42 0 0 1 84,42 V54 H100 L72,84 44,54 H60 V42 A18,18 0 0 0 24,42 V100 Z");
         Shape("leftUpArrow", "左上矢印", "M0,74 L28,48 V62 H62 V28 H48 L74,0 100,28 H86 V86 H28 V100 Z");
         Shape("bentUpArrow", "上折れ矢印", "M0,74 H62 V32 H46 L73,0 100,32 H85 V100 H0 Z");
-        const string curved = "M0,0 C47,0 84,14 84,63 H100 L72,100 44,63 H60 Q60,33 0,33 Z M0,0 C32,0 65,20 65,63";
+        const string curved = "M0,100 V48 C0,-16 84,-16 84,48 V66 H100 L72,100 44,66 H60 V48 C60,14 26,14 26,48 V100 Z M0,100 C2,47 4,12 43,0 M0,100 L26,84";
         Shape("curvedRightArrow", "右カーブ矢印", curved, turn:3, mirror:true);
         Shape("curvedLeftArrow", "左カーブ矢印", curved, turn:1);
         Shape("curvedUpArrow", "上カーブ矢印", curved, turn:2);
@@ -134,7 +134,7 @@ internal static class ShapeCatalog
         Shape("flowChartInternalStorage", "内部記憶", Box + " M16,0 V100 M0,20 H100");
         const string document = "M0,0 H100 V80 C65,50 35,124 0,88 Z";
         Shape("flowChartDocument", "書類", document);
-        Shape("flowChartMultidocument", "複数書類", "M0,22 H78 V87 C52,64 28,118 0,93 Z M11,22 V11 H89 V77 L78,76 M22,11 V0 H100 V67 L89,66");
+        Shape("flowChartMultidocument", "複数書類", "M0,22 H11 V11 H22 V0 H100 V67 L89,66 V77 L78,76 V87 C52,64 28,118 0,93 Z M11,22 H78 V76 M22,11 H89 V66");
         Shape("flowChartTerminator", "端子", "M25,0 H75 A25,50 0 0 1 75,100 H25 A25,50 0 0 1 25,0 Z");
         Shape("flowChartPreparation", "準備", "M24,0 H76 L100,50 76,100 H24 L0,50 Z");
         Shape("flowChartManualInput", "手操作入力", "M0,32 L100,0 V100 H0 Z");
@@ -254,8 +254,8 @@ internal static class ShapeCatalog
     {
         bool star = insideRatio < 1;
         var points = new Point[star ? count * 2 : count];
-        // 八角形・十二角形は上辺を水平にする。
-        double start = -Math.PI / 2 + (!star && count % 4 == 0 ? Math.PI / count : 0);
+        // 偶数角形は上辺を水平にする。
+        double start = -Math.PI / 2 + (!star && count % 2 == 0 ? Math.PI / count : 0);
         for (int i = 0; i < points.Length; i++)
         {
             double angle = start + Math.Tau * i / points.Length;
@@ -340,9 +340,14 @@ internal static class ShapeCatalog
             if (i == 2 && !down) continue;
             var rotate = Matrix.Identity;
             rotate.RotateAt(90 * i, 50, 50);
-            foreach (var p in arm) points.Add(rotate.Transform(p));
+            foreach (var p in arm)
+            {
+                var next = rotate.Transform(p);
+                if (points.Count == 0 || points[^1] != next) points.Add(next);
+            }
             if (callout) points.Add(rotate.Transform(new Point(100 - baseY, baseY)));
         }
+        if (points[^1] == points[0]) points.RemoveAt(points.Count - 1);
         return Polygon(points.ToArray());
     }
 
