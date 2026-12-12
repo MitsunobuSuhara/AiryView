@@ -208,7 +208,7 @@ internal static class VisualEditorTests
         SavePreview(preview, folder + "/editor-title-bar.png");
         Check(preview.SaveButtonWidthForTest <= 44, "save-as action uses a compact icon button");
         Check(preview.CentimeterTextForTest.Contains("3.18 cm") && preview.CentimeterTextForTest.Contains("2.12 cm") && preview.CentimeterTextForTest.Contains("96 dpi換算"), "image dimensions show clearly labeled centimeter estimates below pixels");
-        Check(preview.ToolNamesForTest.SequenceEqual(new[] { "文字", "矢印", "線", "四角形", "円・楕円", "ハイライト" }) && preview.HighlightMethodNamesForTest.SequenceEqual(new[] { "範囲指定", "フリーハンド" }) && preview.ToolWidthForTest <= 44
+        Check(preview.ToolNamesForTest.SequenceEqual(new[] { "文字", "ハイライト" }) && preview.HighlightMethodNamesForTest.SequenceEqual(new[] { "範囲指定", "フリーハンド" }) && preview.ToolWidthForTest <= 44
             && preview.HighlightMethodWidthForTest <= 44, "drawing tools and highlight methods use compact icon buttons");
         Check(preview.ToolIconsReadyForTest, "all tool choices and highlight methods have vector icons");
         Check(preview.ColorChoiceCountForTest == 20, "main color palette offers twenty swatches in four columns");
@@ -219,11 +219,6 @@ internal static class VisualEditorTests
         Check(preview.SelectedColorForTest == Colors.Beige, "expanded main palette selects the last color");
         preview.SelectColorForTest(1);
         Check(!preview.HighlightMethodVisibleForTest, "highlight method selector stays hidden during other tools");
-        preview.SelectToolForTest("矢印");
-        Check(preview.DrawingHintForTest.Contains("起点を押す") && preview.DrawingHintForTest.Contains("先端の位置で離す"),
-            "choosing the arrow tool explains the drag direction before drawing");
-        Check(preview.DrawingMarkForTest(new Point(10, 20), new Point(90, 40)) is { Kind: "arrow", Start.X: 10, Start.Y: 20, End.X: 90, End.Y: 40 },
-            "arrow drawing uses the pressed point as the tail and the released point as the tip");
         preview.SelectToolForTest("ハイライト"); Check(preview.HighlightMethodVisibleForTest, "highlight selection reveals its two drawing methods");
         double editorWidth = preview.Width;
         preview.Width = preview.MinWidth;
@@ -778,7 +773,7 @@ internal static class VisualEditorTests
             {
                 var highlightEditor = new VisualEditorWindow(selectablePdf, 0, _ => Task.CompletedTask, _ => false); highlightEditor.Show();
                 for (int i = 0; i < 100 && highlightEditor.CurrentModelForTest == null; i++) await Task.Delay(20);
-                Check(highlightEditor.ToolNamesForTest.SequenceEqual(new[] { "文字", "矢印", "線", "四角形", "円・楕円", "ハイライト" }) && highlightEditor.HighlightMethodNamesForTest.SequenceEqual(new[] { "範囲指定", "フリーハンド" }), "PDF editor nests two methods under highlight");
+                Check(highlightEditor.ToolNamesForTest.SequenceEqual(new[] { "文字", "ハイライト" }) && highlightEditor.HighlightMethodNamesForTest.SequenceEqual(new[] { "範囲指定", "フリーハンド" }), "PDF editor nests two methods under highlight");
                 var chars = selectablePdf.TextCharacters(0).Where(c => !c.RelativeBox.IsEmpty && !char.IsWhiteSpace(c.Character)).Take(2).ToArray();
                 Check(chars.Length == 2, "PDF fixture has selectable text for automatic highlight");
                 Point Center(PdfTextCharacter c) => new((c.RelativeBox.X + c.RelativeBox.Width / 2) * highlightEditor.CurrentModelForTest!.Frame.Width, (c.RelativeBox.Y + c.RelativeBox.Height / 2) * highlightEditor.CurrentModelForTest!.Frame.Height);

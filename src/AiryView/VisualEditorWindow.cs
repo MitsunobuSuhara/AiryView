@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Windows.Controls.Primitives;
-using System.Windows.Data;
 using System.Windows.Documents;
 using System.Windows.Input;
 using System.Windows.Media.Effects;
@@ -10,22 +9,16 @@ using Microsoft.Win32;
 
 namespace AiryView;
 
-internal sealed class ToolIconConverter : IValueConverter
+internal static class ToolIcon
 {
     internal static Geometry For(string name) => name switch
     {
         "文字" => Geometry.Parse("M 4,2 L 16,2 Q 18,2 18,4 L 18,16 Q 18,18 16,18 L 4,18 Q 2,18 2,16 L 2,4 Q 2,2 4,2 Z M 5,6 L 15,6 M 10,6 L 10,14"),
-        "矢印" => Geometry.Parse("M 3,16 L 16,3 M 9,3 L 16,3 L 16,10"),
-        "線" => Geometry.Parse("M 3,17 L 17,3"),
-        "四角形" => Geometry.Parse("M 3,4 H 17 V 16 H 3 Z"),
-        "円・楕円" => Geometry.Parse("M 2,10 A 8,6 0 1 1 18,10 A 8,6 0 1 1 2,10 Z"),
         "ハイライト" => Geometry.Parse("M 7,13 L 12,4 L 16,6 L 11,15 Z M 7,13 L 11,15 L 9,18 L 4,18 Z M 3,19 L 18,19"),
         "範囲指定" => Geometry.Parse("M 2,2 L 7,2 M 13,2 L 18,2 L 18,7 M 18,13 L 18,18 L 13,18 M 7,18 L 2,18 L 2,13 M 2,7 L 2,2 M 7,7 L 13,7 L 13,13 L 7,13 Z"),
         "フリーハンド" => Geometry.Parse("M 2,15 C 4,4 7,18 10,10 C 12,3 15,16 18,5 M 15,4 L 18,5 L 17,8"),
         _ => Geometry.Empty
     };
-    public object Convert(object value, Type targetType, object parameter, CultureInfo culture) => For(value as string ?? "");
-    public object ConvertBack(object value, Type targetType, object parameter, CultureInfo culture) => throw new NotSupportedException();
 }
 
 internal sealed class EditSurface : Canvas
@@ -110,17 +103,17 @@ internal sealed partial class VisualEditorWindow : Window
     private InlineShapeEditor? shapeEditor;
     private readonly List<Point> freehandPoints = [];
     private readonly Dictionary<int, IReadOnlyList<PdfTextCharacter>> highlightCharacters = new();
-    private string ToolName => tool.SelectedItem as string == "ハイライト" ? highlightMethod.SelectedItem as string ?? "範囲指定" : tool.SelectedItem as string ?? "文字";
+    private (int ColorIndex, string Stroke)? beforeHighlight;
+    private bool freehandHighlight;
+    private bool HighlightActive => beforeHighlight.HasValue;
     private bool IsCropTool => cropMode;
-    private bool IsRangeHighlightTool => ToolName == "範囲指定";
-    private bool IsFreehandTool => ToolName == "フリーハンド";
+    private bool IsRangeHighlightTool => HighlightActive && !freehandHighlight;
+    private bool IsFreehandTool => HighlightActive && freehandHighlight;
     private int editingIndex = -1;
     private readonly StackPanel controls = new();
     private readonly StackPanel strokeFieldGroup;
     private readonly EditSurface surface = new() { Focusable = true, ClipToBounds = true };
     private readonly ScrollViewer viewer = new() { HorizontalScrollBarVisibility = ScrollBarVisibility.Auto, VerticalScrollBarVisibility = ScrollBarVisibility.Auto };
-    private readonly ComboBox tool = new() { Visibility = Visibility.Collapsed, SelectedIndex = 0 };
-    private readonly ComboBox highlightMethod = new() { Visibility = Visibility.Collapsed };
     private readonly Dictionary<string, Button> toolButtons = [];
     private readonly Dictionary<string, Button> methodButtons = [];
     private readonly WrapPanel methodStrip = new() { Visibility = Visibility.Collapsed, VerticalAlignment = VerticalAlignment.Center };
@@ -135,7 +128,6 @@ internal sealed partial class VisualEditorWindow : Window
     private readonly TextBlock status = new() { Margin = new Thickness(10), TextWrapping = TextWrapping.Wrap };
     private readonly TextBlock centimeters = new() { Margin = new Thickness(10, 0, 10, 5), FontSize = 12 };
     private readonly TextBlock pageLabel = new() { VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(8) };
-    private readonly TextBlock drawingHint = new() { Text = "文字はドラッグで枠を作って入力", VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4) };
     private Button undo = null!, redo = null!, saveButton = null!;
     private Button cropButton = null!;
     private readonly Button? resizeButton;
@@ -166,45 +158,58 @@ internal sealed partial class VisualEditorWindow : Window
         "サイズ変更" => "M8,2 H2 V8 M12,2 H18 V8 M2,12 V18 H8 M18,12 V18 H12 M5,5 L15,15 M12,15 H15 V12",
         _ => Geometry.Empty.ToString()
     };
-    private Button ToolButton(Panel panel, string name, bool method = false)
+    private void ToolButton(Panel panel, string name, bool method = false)
     {
-        var button = Iconize(new Button(), name, ToolIconConverter.For(name).ToString(CultureInfo.InvariantCulture));
+        var button = Iconize(new Button(), name, ToolIcon.For(name).ToString(CultureInfo.InvariantCulture));
         button.Click += (_, _) =>
         {
-            if (selectMode || insertion != null || cropMode) SetShapeTool(null, false);
-            if (method) highlightMethod.SelectedItem = name; else tool.SelectedItem = name;
-            UpdateDrawingHint(); UpdateToolButtons();
+            if (method)
+            {
+                if (!HighlightActive || freehandHighlight == (name == "フリーハンド")) return;
+                CommitEdits(); CancelDrag();
+                freehandHighlight = name == "フリーハンド";
+                if (freehandHighlight) stroke.Text = "14";
+            }
+            else
+            {
+                bool highlight = name == "ハイライト";
+                if (!selectMode && insertion == null && !cropMode && HighlightActive == highlight) return;
+                SetShapeTool(null, false);
+                if (highlight)
+                {
+                    beforeHighlight = (color.SelectedIndex, stroke.Text);
+                    color.SelectedIndex = 6;
+                    if (freehandHighlight) stroke.Text = "14";
+                }
+            }
+            status.Text = HighlightActive ? "用紙をドラッグしてハイライト" : "文字はドラッグで枠を作って入力";
+            UpdateToolButtons();
         };
         (method ? methodButtons : toolButtons)[name] = button;
         panel.Children.Add(button);
-        return button;
+    }
+    private void LeaveHighlight()
+    {
+        // 蛍光ペンの色や太さを、次に描く図形や文字へ引き継がない。
+        if (beforeHighlight is not { } previous) return;
+        beforeHighlight = null;
+        color.SelectedIndex = previous.ColorIndex;
+        stroke.Text = previous.Stroke;
     }
     private void UpdateToolButtons()
     {
         bool quick = !selectMode && insertion == null && !cropMode;
-        methodStrip.Visibility = quick && tool.SelectedItem as string == "ハイライト" ? Visibility.Visible : Visibility.Collapsed;
+        methodStrip.Visibility = quick && HighlightActive ? Visibility.Visible : Visibility.Collapsed;
         Select(selectButton, selectMode);
         Select(gallery.Launcher, insertion != null);
-        foreach (var pair in toolButtons) Select(pair.Value, quick && pair.Key == tool.SelectedItem as string);
-        foreach (var pair in methodButtons) Select(pair.Value, pair.Key == highlightMethod.SelectedItem as string);
+        foreach (var pair in toolButtons) Select(pair.Value, quick && pair.Key == (HighlightActive ? "ハイライト" : "文字"));
+        foreach (var pair in methodButtons) Select(pair.Value, pair.Key == (freehandHighlight ? "フリーハンド" : "範囲指定"));
         static void Select(Button button, bool selected)
         {
             button.SetResourceReference(Control.BorderBrushProperty, selected ? "AiryAccent" : "AiryStroke");
             button.BorderThickness = new Thickness(selected ? 2 : 1);
             AutomationProperties.SetHelpText(button, selected ? "選択中" : "");
         }
-    }
-    private static DataTemplate ToolTemplate(double width)
-    {
-        var row = new FrameworkElementFactory(typeof(DockPanel)); row.SetValue(FrameworkElement.WidthProperty, width);
-        var icon = new FrameworkElementFactory(typeof(ShapePath));
-        icon.SetValue(DockPanel.DockProperty, Dock.Right); icon.SetValue(FrameworkElement.WidthProperty, 20.0); icon.SetValue(FrameworkElement.HeightProperty, 20.0);
-        icon.SetValue(FrameworkElement.MarginProperty, new Thickness(4, 0, 9, 0)); icon.SetResourceReference(ShapePath.StrokeProperty, "AiryIconStroke");
-        icon.SetValue(ShapePath.StrokeThicknessProperty, 1.7); icon.SetValue(ShapePath.StretchProperty, Stretch.None);
-        icon.SetBinding(ShapePath.DataProperty, new Binding { Converter = new ToolIconConverter() }); row.AppendChild(icon);
-        var label = new FrameworkElementFactory(typeof(TextBlock)); label.SetValue(FrameworkElement.VerticalAlignmentProperty, VerticalAlignment.Center);
-        label.SetBinding(TextBlock.TextProperty, new Binding()); row.AppendChild(label);
-        return new DataTemplate { VisualTree = row };
     }
     private static void Label(Panel panel, string value) => panel.Children.Add(new TextBlock { Text = value, VerticalAlignment = VerticalAlignment.Center, Margin = new Thickness(4) });
     private static StackPanel LabeledField(string label, FrameworkElement editor, string unit)
@@ -266,12 +271,10 @@ internal sealed partial class VisualEditorWindow : Window
             Iconize(AsyncButton(commands, "次のページ", () => LoadPage(page + 1)), "次のページ", CommandIcon("次のページ"));
         }
         var writing = new WrapPanel { Margin = new Thickness(5) }; controls.Children.Add(writing);
-        foreach (string name in new[] { "文字", "矢印", "線", "四角形", "円・楕円", "ハイライト" }) tool.Items.Add(name);
-        tool.SelectedIndex = 0;
-        foreach (string name in new[] { "範囲指定", "フリーハンド" }) highlightMethod.Items.Add(name);
-        highlightMethod.SelectedIndex = 0;
-        foreach (string name in tool.Items.Cast<string>()) ToolButton(writing, name);
-        foreach (string name in highlightMethod.Items.Cast<string>()) ToolButton(methodStrip, name, method: true);
+        ToolButton(writing, "文字");
+        ToolButton(writing, "ハイライト");
+        ToolButton(methodStrip, "範囲指定", method: true);
+        ToolButton(methodStrip, "フリーハンド", method: true);
         writing.Children.Add(methodStrip);
         font.ItemsSource = EditorFonts.Choices; font.SelectedIndex = 0;
         AutomationProperties.SetName(font, "文字のフォント");
@@ -329,10 +332,6 @@ internal sealed partial class VisualEditorWindow : Window
         };
         Deactivated += (_, _) => { if (cropPopup != null) cropPopup.IsOpen = false; };
         Activated += (_, _) => UpdateCropPopup();
-        tool.SelectionChanged += (_, _) => { CommitEdits(); CancelCrop(); highlightMethod.Visibility = tool.SelectedItem as string == "ハイライト" ? Visibility.Visible : Visibility.Collapsed; if (IsRangeHighlightTool || IsFreehandTool) color.SelectedIndex = 6; else if (ToolName == "文字") color.SelectedIndex = 1; if (IsFreehandTool) stroke.Text = "14"; };
-        tool.SelectionChanged += (_, _) => { UpdateDrawingHint(); UpdateToolButtons(); };
-        highlightMethod.SelectionChanged += (_, _) => { CommitEdits(); CancelDrag(); if (IsFreehandTool) stroke.Text = "14"; };
-        highlightMethod.SelectionChanged += (_, _) => UpdateToolButtons();
         fontSize.TextChanged += (_, _) =>
         {
             if (!syncingFormat && double.TryParse(fontSize.Text, out double size) && size is > 0 and <= 1000)
@@ -622,20 +621,12 @@ internal sealed partial class VisualEditorWindow : Window
     internal void OpenColorPaletteForTest() => colorPalette.OpenForTest();
     internal Color SelectedColorForTest => EditorInkColors.At(color.SelectedIndex);
     internal void SelectColorForTest(int index) => colorPalette.SelectForTest(index);
-    internal string[] ToolNamesForTest => tool.Items.Cast<string>().ToArray();
-    internal string[] HighlightMethodNamesForTest => highlightMethod.Items.Cast<string>().ToArray();
-    internal bool ToolIconsReadyForTest => toolButtons.Count == 6 && methodButtons.Count == 2 &&
+    internal string[] ToolNamesForTest => toolButtons.Keys.ToArray();
+    internal string[] HighlightMethodNamesForTest => methodButtons.Keys.ToArray();
+    internal bool ToolIconsReadyForTest => toolButtons.Count == 2 && methodButtons.Count == 2 &&
         toolButtons.Values.Concat(methodButtons.Values).All(button => button.Content is ShapePath);
     internal bool HighlightMethodVisibleForTest => methodStrip.Visibility == Visibility.Visible;
-    internal void SelectToolForTest(string name) => tool.SelectedItem = name;
-    internal string DrawingHintForTest => drawingHint.Text;
-    private void UpdateDrawingHint()
-    {
-        drawingHint.Text = ToolName == "矢印" ? "○ 起点を押す → 先端の位置で離す"
-            : ToolName == "文字" ? "文字はドラッグで枠を作って入力" : "用紙をドラッグして描く";
-        status.Text = "用紙をドラッグして追加";
-    }
-    internal EditMark DrawingMarkForTest(Point start, Point end) => Mark(start, end);
+    internal void SelectToolForTest(string name) => toolButtons[name].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
     internal double ToolWidthForTest => toolButtons["文字"].Width;
     internal bool StrokeFieldGroupedForTest => strokeFieldGroup.Children.Count == 3
         && strokeFieldGroup.Children[0] is TextBlock { Text: "線" }
@@ -749,17 +740,24 @@ internal sealed partial class VisualEditorWindow : Window
     internal EditMark HighlightForTest(bool freehand, params Point[] points)
     {
         if (points.Length < 2 || model == null) throw new ArgumentException("開始点と終了点が必要です。", nameof(points));
-        int previousTool = tool.SelectedIndex, previousMethod = highlightMethod.SelectedIndex, previousColor = color.SelectedIndex;
+        var previousTool = beforeHighlight;
+        bool previousMethod = freehandHighlight;
+        int previousColor = color.SelectedIndex;
         string previousStroke = stroke.Text;
         try
         {
-            tool.SelectedItem = "ハイライト";
-            highlightMethod.SelectedItem = freehand ? "フリーハンド" : "範囲指定";
+            SelectToolForTest("ハイライト");
+            methodButtons[freehand ? "フリーハンド" : "範囲指定"].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             freehandPoints.Clear(); freehandPoints.AddRange(points);
             if (IsRangeHighlightTool && pdf != null && !highlightCharacters.ContainsKey(page)) highlightCharacters[page] = pdf.TextCharacters(page);
             return Mark(points[0], points[^1]);
         }
-        finally { tool.SelectedIndex = previousTool; highlightMethod.SelectedIndex = previousMethod; color.SelectedIndex = previousColor; stroke.Text = previousStroke; freehandPoints.Clear(); }
+        finally
+        {
+            beforeHighlight = previousTool; freehandHighlight = previousMethod;
+            color.SelectedIndex = previousColor; stroke.Text = previousStroke; freehandPoints.Clear();
+            UpdateToolButtons();
+        }
     }
     internal Point PaperPointForTest(Point anchor) => viewer.TranslatePoint(anchor, surface);
     private void Fit()
@@ -773,7 +771,7 @@ internal sealed partial class VisualEditorWindow : Window
     }
     private EditMark Mark(Point start, Point end)
     {
-        string kind = ToolName switch { "文字" => "text", "矢印" => "arrow", "四角形" => "rectangle", "円・楕円" => "ellipse", "範囲指定" => "highlight", _ => "line" };
+        string kind = IsRangeHighlightTool ? "highlight" : IsFreehandTool ? "highlight-freehand" : "text";
         Color ink = EditorInkColors.At(color.SelectedIndex);
         if (IsRangeHighlightTool && pdf != null && model != null)
         {
@@ -813,7 +811,7 @@ internal sealed partial class VisualEditorWindow : Window
             if (textHit > hit) BeginText(p);
             else if (hit >= 0) SelectAndMove(hit, p, e.ClickCount, Keyboard.Modifiers);
             else if (selectMode) status.Text = "図形または文字をクリックして選択";
-            else if (ToolName == "文字") { drag = p; textBoxDrag = true; surface.CaptureMouse(); }
+            else if (!HighlightActive) { drag = p; textBoxDrag = true; surface.CaptureMouse(); }
             else
             {
                 if (IsRangeHighlightTool && pdf != null && !highlightCharacters.ContainsKey(page)) highlightCharacters[page] = pdf.TextCharacters(page);

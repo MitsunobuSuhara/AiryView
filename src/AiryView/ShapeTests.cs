@@ -70,6 +70,8 @@ internal sealed partial class VisualEditorWindow
             gallery.Launcher.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); await Idle();
             Check(gallery.IsOpen && gallery.ButtonsForTest.Count() == 161 &&
                 gallery.ButtonsForTest.All(b => b.ActualWidth >= 25 && !string.IsNullOrWhiteSpace(b.ToolTip as string)), "実画面の全図形ボタンを配置");
+            Check(ShapeNames.All.Where(p => p.Closed).All(p => window.NewShape(p, new(10, 20), new(80, 90)).Fill == null),
+                "すべての閉じた図形は塗りつぶしなしで開始");
             Capture(gallery.Panel, folder + "/gallery.png");
             gallery.ButtonsForTest.Single(b => b.Tag is ShapePreset { Kind: "roundRect" }).RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
             Check(window.insertion?.Kind == "roundRect" && !gallery.IsOpen, "ギャラリーから角丸四角形を選択");
@@ -79,7 +81,11 @@ internal sealed partial class VisualEditorWindow
             Check(mark.Center == new Point(250, 210) && new Rect(mark.Start, mark.End).Size == new Size(170, 170)
                 && window.selectMode && window.insertion == null && edits.Frame.Marks.Length == 1, "Ctrl+Shift で中心から正方形を挿入し自動選択");
             Check(editor.ResizeHandlesForTest.Count == 8 && editor.Children.OfType<Thumb>().Count() == 10, "サイズ8点と回転・調整点");
-            Check(window.HitShape(mark.Center) == 0 && window.HitShape(mark.Start) == -1, "塗りつぶしと角の外側の判定");
+            Check(mark.Fill == null && window.HitShape(mark.Center) == -1 &&
+                window.HitShape(new(mark.Start.X, mark.Center.Y)) == 0 && window.HitShape(mark.Start) == -1,
+                "塗りつぶしなしの図形は輪郭だけで選択");
+            Check(Pixel(edits.Render(), 250, 210) == Colors.White && Pixel(edits.Render(), 165, 210).R < 50,
+                "画像で角丸四角形の内側は元の白を保ち、輪郭だけに色が付く");
             await Idle();
             Capture(window, folder + "/selection.png");
             Capture(editor.PaletteForTest, folder + "/palette.png");
@@ -126,6 +132,7 @@ internal sealed partial class VisualEditorWindow
             editor.RotateTowards(editor.Mark.Center + new Vector(44, -80), true); editor.FinishRotation(false);
             Check(editor.Mark.Rotation == 30, "Shiftで15度単位に回転");
             editor.SetFill(Colors.ForestGreen);
+            Check(window.HitShape(editor.Mark.Center) == 0, "塗りつぶしを設定すると内側でも選択できる");
             Press(Key.F2);
             window.labelInput!.Text = "調査中";
             Press(Key.Enter, ModifierKeys.Control);
@@ -155,6 +162,8 @@ internal sealed partial class VisualEditorWindow
             Check(window.shapeEditor!.Mark == last && edits.Frame.Marks.Length == 3, "ドラッグ取消で元の位置と個数を保持");
             void Choose(string kind) => window.SetShapeTool(ShapeNames.All.Single(p => p.Kind == kind), false);
             Choose("star5"); window.CompleteInsert(new(898, 639), new(898, 639), ModifierKeys.None);
+            Check(window.shapeEditor!.Mark.Fill == null && edits.Frame.Marks[0].Fill == Colors.ForestGreen,
+                "色付き図形を編集した後もクリック挿入した次の星は塗りつぶしなし");
             Check(window.shapeEditor!.Mark.End.X <= 900 && window.shapeEditor.Mark.End.Y <= 640, "用紙の隅でもクリック挿入がはみ出さない");
             Choose("curve"); window.StartInsert(new(30, 430), 1); window.StartInsert(new(150, 400), 1);
             window.StartInsert(new(250, 500), 2);
@@ -183,6 +192,7 @@ internal sealed partial class VisualEditorWindow
             var left = window.shapeEditor!.Mark;
             Choose("ellipse"); window.CompleteInsert(new(540, 530), new(700, 630), ModifierKeys.None);
             var right = window.shapeEditor!.Mark;
+            Check(left.Fill == null && right.Fill == null, "従来の囲み線を図形メニューの長方形・楕円で描ける");
             Choose("elbowArrow"); window.CompleteInsert(new(229, 565), new(542, 581), ModifierKeys.None);
             var connected = window.shapeEditor!.Mark;
             Check(connected.StartLink?.Id == left.FigureId && connected.EndLink?.Id == right.FigureId,
@@ -201,6 +211,31 @@ internal sealed partial class VisualEditorWindow
             edits.Reorder(leftIndex, 0);
             edits.Replace(0, left with { Rotation = 90 });
             Check((edits.Frame.Marks[^1].Start - new Point(140, 655)).Length < .01, "重なり順を変えてから回転しても接続先を保持");
+            window.SelectColorForTest(0); window.stroke.Text = "3";
+            window.SelectToolForTest("ハイライト");
+            window.methodButtons["フリーハンド"].RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(window.IsFreehandTool && window.SelectedColorForTest == Colors.Yellow && window.stroke.Text == "14",
+                "フリーハンドのハイライトを選ぶと黄色の太いペンになる");
+            foreach (string kind in new[] { "arrow", "line", "rectangle", "ellipse" })
+            {
+                gallery.Launcher.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); await Idle();
+                gallery.ButtonsForTest.Last(button => button.Tag is ShapePreset p && p.Kind == kind)
+                    .RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+                if (kind == "arrow")
+                    Check(window.status.Text.Contains("起点を押す") && window.status.Text.Contains("先端の位置で離す"),
+                        "図形メニューで矢印を選んだときに描く方向を案内する");
+                window.CompleteInsert(new(10, 20), new(90, 40), ModifierKeys.None);
+                var inserted = window.shapeEditor!.Mark;
+                Check(inserted.Kind == kind && inserted.Start == new Point(10, 20) && inserted.End == new Point(90, 40)
+                    && inserted.Fill == null && inserted.Color == Colors.Red && inserted.Size == 3 && !window.HighlightMethodVisibleForTest,
+                    "図形メニューから挿入し、蛍光ペンの色と太さが残らない " + kind);
+            }
+            window.SelectToolForTest("ハイライト");
+            Check(window.HighlightMethodVisibleForTest && window.IsFreehandTool && window.SelectedColorForTest == Colors.Yellow,
+                "図形からハイライトに戻ると描画方法を再表示");
+            window.SelectToolForTest("文字");
+            Check(!window.HighlightMethodVisibleForTest && !window.selectMode && window.insertion == null && window.SelectedColorForTest == Colors.Red,
+                "文字に戻るとハイライトと図形モードを終了");
         }
         finally { window.CancelEdits(); edits.MarkSaved(); window.Close(); }
 
@@ -213,6 +248,12 @@ internal sealed partial class VisualEditorWindow
             pdfWindow.Show();
             for (int n = 0; n < 100 && pdfWindow.model == null; n++) await Task.Delay(50);
             Check(pdfWindow.model != null, "PDF編集画面の準備");
+            pdfWindow.SetShapeTool(ShapeNames.All.Single(p => p.Kind == "rectangle"), false);
+            pdfWindow.CompleteInsert(new(120, 120), new(320, 220), ModifierKeys.None);
+            var outline = pdfWindow.shapeEditor!.Mark;
+            Check(outline.Fill == null && EditDrawing.PdfLayers(outline, 595, 842).Single().Geometry.FillContains(outline.Center) == false,
+                "PDF画面で挿入した長方形は輪郭だけを出力する");
+            pdfWindow.ChangeHistory(false);
             pdfWindow.SetShapeTool(ShapeNames.All.Single(p => p.Kind == "freeform"), false);
             pdfWindow.StartInsert(new(90, 90), 1); pdfWindow.StartInsert(new(170, 130), 1);
             await pdfWindow.LoadPage(1);

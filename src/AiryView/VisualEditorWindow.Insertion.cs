@@ -38,6 +38,7 @@ internal sealed partial class VisualEditorWindow
     private void SetShapeTool(ShapePreset? preset, bool select)
     {
         CommitEdits(); CancelCrop();
+        LeaveHighlight();
         insertion = preset; selectMode = select;
         surface.Cursor = preset == null ? Cursors.Arrow : Cursors.Cross;
         UpdateToolButtons();
@@ -47,6 +48,7 @@ internal sealed partial class VisualEditorWindow
             null => "用紙をドラッグして追加",
             { Kind: "curve" or "freeform" } => preset.Name + "　クリックで点を追加 · ダブルクリックまたは Enter で終了 · Esc で取消",
             { Kind: "scribble" } => "フリーハンド　ドラッグで描く · Esc で取消",
+            { Kind: "arrow" } => "矢印　起点を押す → 先端の位置で離す · Shift で角度を固定 · Esc で取消",
             _ => preset.Name + "　クリックで挿入 · ドラッグで大きさを指定 · Shift で比率を固定 · Ctrl で中心から描画 · Esc で取消"
         };
         surface.Focus();
@@ -194,7 +196,7 @@ internal sealed partial class VisualEditorWindow
         bool vertical = preset.Kind == "verticalText";
         double weight = double.TryParse(stroke.Text, out var n) && n is > 0 and <= 1000 ? n : 2;
         return new(preset.Kind, a, b, "", EditorInkColors.At(color.SelectedIndex), weight, FontId, bold.IsChecked == true,
-            Fill: preset.Closed && !vertical ? Colors.RoyalBlue : null, LabelSize: TextSize, NoOutline: vertical);
+            LabelSize: TextSize, NoOutline: vertical);
     }
 
     private EditMark PointMark(string kind, Point[] points)
