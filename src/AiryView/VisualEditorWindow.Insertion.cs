@@ -29,6 +29,7 @@ internal readonly record struct ShapeAnchor(Guid Id, int Side)
 
 internal sealed partial class VisualEditorWindow
 {
+    private const string SelectionHint = "選択と移動　追加した図形は輪郭をドラッグ。文字はクリックしてから枠線をドラッグします。";
     private readonly Button selectButton;
     private readonly ShapeGallery gallery;
     private ShapePreset? insertion;
@@ -44,7 +45,7 @@ internal sealed partial class VisualEditorWindow
         UpdateToolButtons();
         status.Text = preset switch
         {
-            null when select => "図形または文字をクリックして選択",
+            null when select => SelectionHint,
             null => "用紙をドラッグして追加",
             { Kind: "curve" or "freeform" } => preset.Name + "　クリックで点を追加 · ダブルクリックまたは Enter で終了 · Esc で取消",
             { Kind: "scribble" } => "フリーハンド　ドラッグで描く · Esc で取消",

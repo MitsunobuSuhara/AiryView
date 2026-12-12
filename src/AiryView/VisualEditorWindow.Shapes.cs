@@ -31,6 +31,7 @@ internal sealed partial class VisualEditorWindow
         else model.Replace(editingIndex, after);
         surface.EditingMarkIndex = editingIndex;
         UpdatePreviewOrder();
+        UpdateShapeHint(after);
         UpdateSurface(); surface.Focus();
     }
 

@@ -63,9 +63,25 @@ internal sealed partial class VisualEditorWindow
         Task Idle() => window.Dispatcher.InvokeAsync(() => { }, DispatcherPriority.ApplicationIdle).Task;
         void Press(Key key, ModifierKeys keys = ModifierKeys.None)
             => Check(window.ShapeKey(key, keys, window.surface), "図形のショートカット " + keys + " " + key);
+        void CheckToolbar(VisualEditorWindow editor, string label)
+        {
+            editor.UpdateLayout();
+            Button shapes = editor.gallery.Launcher, text = editor.toolButtons["文字"];
+            Point Center(Button button) => button.TranslatePoint(new Point(button.ActualWidth / 2, button.ActualHeight / 2), editor);
+            var gap = Center(text).X - Center(shapes).X - (text.ActualWidth + shapes.ActualWidth) / 2;
+            Check(shapes.IsVisible && text.IsVisible && gap is >= 0 and < 12 && Math.Abs(Center(shapes).Y - Center(text).Y) < 2,
+                label + "で図形ボタンが文字（T）のすぐ左にある");
+            Check(Math.Abs(Center(editor.selectButton).Y - Center(editor.saveButton).Y) < 2 &&
+                Center(editor.selectButton).Y < Center(shapes).Y && editor.selectButton.ToolTip is string tip &&
+                tip.Contains("輪郭") && tip.Contains("枠線"), label + "で選択と移動の矢印を上段に残し、つかむ位置を案内");
+            editor.selectButton.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent));
+            Check(editor.selectMode && editor.insertion == null && editor.status.Text == SelectionHint,
+                label + "で矢印を押すと選択モードの説明を表示");
+        }
         try
         {
             window.Show(); await Idle();
+            CheckToolbar(window, "画像編集");
             var gallery = window.gallery;
             gallery.Launcher.RaiseEvent(new RoutedEventArgs(ButtonBase.ClickEvent)); await Idle();
             Check(gallery.IsOpen && gallery.ButtonsForTest.Count() == 161 &&
@@ -84,6 +100,7 @@ internal sealed partial class VisualEditorWindow
             Check(mark.Fill == null && window.HitShape(mark.Center) == -1 &&
                 window.HitShape(new(mark.Start.X, mark.Center.Y)) == 0 && window.HitShape(mark.Start) == -1,
                 "塗りつぶしなしの図形は輪郭だけで選択");
+            Check(window.status.Text.Contains("輪郭"), "塗りなしの図形は輪郭をつかむように案内");
             Check(Pixel(edits.Render(), 250, 210) == Colors.White && Pixel(edits.Render(), 165, 210).R < 50,
                 "画像で角丸四角形の内側は元の白を保ち、輪郭だけに色が付く");
             await Idle();
@@ -132,6 +149,7 @@ internal sealed partial class VisualEditorWindow
             editor.RotateTowards(editor.Mark.Center + new Vector(44, -80), true); editor.FinishRotation(false);
             Check(editor.Mark.Rotation == 30, "Shiftで15度単位に回転");
             editor.SetFill(Colors.ForestGreen);
+            Check(window.status.Text.Contains("内側"), "色を塗った直後に移動の案内が切り替わる");
             Check(window.HitShape(editor.Mark.Center) == 0, "塗りつぶしを設定すると内側でも選択できる");
             Press(Key.F2);
             window.labelInput!.Text = "調査中";
@@ -178,6 +196,11 @@ internal sealed partial class VisualEditorWindow
             Choose("text"); window.CompleteInsert(new(30, 20), new(30, 20), ModifierKeys.None);
             window.textEditor!.PlainText = "見出し"; window.CommitEdits();
             Check(edits.Frame.Marks[^1] is { Kind: "text", Text: "見出し" }, "テキストボックスをクリック挿入");
+            window.BeginText(edits.Frame.Marks[^1].Start);
+            Check(window.status.Text.Contains("枠線をドラッグ") && window.textEditor!.MoveEdgesUseSizeAllForTest,
+                "追加済みの文字を選んだときは枠線で移動できると案内");
+            window.CancelEdits();
+            Check(window.status.Text == SelectionHint, "選択を解除しても新規追加の案内に戻らない");
             gallery.Open(); await Idle();
             Check(gallery.ButtonsForTest.First().Tag is ShapePreset { Kind: "text" }, "最近使用した図形を先頭に表示");
             Capture(gallery.Panel, folder + "/recent.png"); gallery.Close();
@@ -248,6 +271,19 @@ internal sealed partial class VisualEditorWindow
             pdfWindow.Show();
             for (int n = 0; n < 100 && pdfWindow.model == null; n++) await Task.Delay(50);
             Check(pdfWindow.model != null, "PDF編集画面の準備");
+            var initialTheme = ThemeManager.CurrentTheme;
+            try
+            {
+                ThemeManager.Apply(AppTheme.Modern);
+                await Idle();
+                CheckToolbar(pdfWindow, "PDF書き込み");
+                Capture(pdfWindow, folder + "/pdf-selection.png");
+                double savedWidth = pdfWindow.Width;
+                pdfWindow.Width = pdfWindow.MinWidth; await Idle();
+                CheckToolbar(pdfWindow, "最小幅のPDF書き込み");
+                pdfWindow.Width = savedWidth;
+            }
+            finally { ThemeManager.Apply(initialTheme); }
             pdfWindow.SetShapeTool(ShapeNames.All.Single(p => p.Kind == "rectangle"), false);
             pdfWindow.CompleteInsert(new(120, 120), new(320, 220), ModifierKeys.None);
             var outline = pdfWindow.shapeEditor!.Mark;

@@ -261,9 +261,7 @@ internal sealed partial class VisualEditorWindow : Window
         Button(commands, "＋", () => SetZoom(zoom * 1.25)).ToolTip = "拡大 / Ctrl＋マウスホイール上";
         Iconize(Button(commands, "全体表示", Fit), "全体表示", CommandIcon("全体表示"));
         selectButton = Iconize(Button(commands, "選択と移動", () => SetShapeTool(null, true)), "選択と移動", "M3,2 L17,11 L10,12 L7,19 Z");
-        gallery = new ShapeGallery(preset => SetShapeTool(preset, false));
-        commands.Children.Add(gallery.Launcher);
-        gallery.Launcher.PreviewMouseLeftButtonDown += (_, _) => CommitEdits();
+        selectButton.ToolTip = "選択と移動\nこの画面で追加した図形や文字を動かせます。\n図形は輪郭か塗りつぶした部分をドラッグします。\n文字はクリックしてから枠線をドラッグします。";
         if (isPdf)
         {
             Iconize(AsyncButton(commands, "前のページ", () => LoadPage(page - 1)), "前のページ", CommandIcon("前のページ"));
@@ -271,6 +269,9 @@ internal sealed partial class VisualEditorWindow : Window
             Iconize(AsyncButton(commands, "次のページ", () => LoadPage(page + 1)), "次のページ", CommandIcon("次のページ"));
         }
         var writing = new WrapPanel { Margin = new Thickness(5) }; controls.Children.Add(writing);
+        gallery = new ShapeGallery(preset => SetShapeTool(preset, false));
+        writing.Children.Add(gallery.Launcher);
+        gallery.Launcher.PreviewMouseLeftButtonDown += (_, _) => CommitEdits();
         ToolButton(writing, "文字");
         ToolButton(writing, "ハイライト");
         ToolButton(methodStrip, "範囲指定", method: true);
@@ -435,7 +436,9 @@ internal sealed partial class VisualEditorWindow : Window
         textEditor.SaveRequested += async () => { try { await SaveAsync(); } catch (Exception ex) { ShowError(ex); } };
         textEditor.ZoomRequested += delta => HandleEditorWheel(delta, true, Mouse.GetPosition(viewer));
         surface.EditingMarkIndex = editingIndex; surface.Children.Add(textEditor); surface.InvalidateVisual();
-        status.Text = "文字を入力 · Ctrl+Enterで確定 · Escで取消";
+        status.Text = editingIndex >= 0
+            ? "枠線をドラッグして移動 · 白い丸でサイズ変更 · 文字をクリックして編集"
+            : "文字を入力 · Ctrl+Enterで確定 · Escで取消";
     }
     private int HitText(Point point)
     {
@@ -492,7 +495,16 @@ internal sealed partial class VisualEditorWindow : Window
         shapeEditor.ZoomRequested += delta => HandleEditorWheel(delta, true, Mouse.GetPosition(viewer));
         surface.EditingMarkIndex = index; surface.Children.Add(shapeEditor); surface.InvalidateVisual();
         UpdatePreviewOrder();
-        status.Text = mark.CanRotate ? "ドラッグで移動 · 白い丸でサイズ変更 · ↻ で回転 · Ctrl+D で複製" + (mark.CanFill ? " · ダブルクリックで文字入力" : "") : "両端で長さと向きを調整 · ドラッグで移動";
+        UpdateShapeHint(mark);
+    }
+    private void UpdateShapeHint(EditMark mark)
+    {
+        if (mark.CanRotate)
+        {
+            string move = mark.Fill != null ? "内側をドラッグして移動" : mark.NoOutline ? "文字をドラッグして移動" : "輪郭をドラッグして移動";
+            status.Text = move + " · 白い丸でサイズ変更 · ↻ で回転 · Ctrl+D で複製" + (mark.CanFill ? " · ダブルクリックで文字入力" : "");
+        }
+        else status.Text = "両端で長さと向きを調整 · ドラッグで移動";
     }
     private int HitShape(Point point)
     {
@@ -558,7 +570,7 @@ internal sealed partial class VisualEditorWindow : Window
         if (textEditor != null) { textEditor.ClosePalette(); surface.Children.Remove(textEditor); }
         if (shapeEditor != null) { shapeEditor.ClosePalette(); surface.Children.Remove(shapeEditor); }
         textEditor = null; shapeEditor = null; editingIndex = -1; surface.EditingMarkIndex = -1; surface.PreviewShape = null; surface.InvalidateVisual();
-        status.Text = "用紙をドラッグして追加";
+        status.Text = selectMode ? SelectionHint : "用紙をドラッグして追加";
     }
     private void SetBusy(bool value) { busy = value; controls.IsEnabled = !value; surface.IsEnabled = !value; }
     private void UpdateSurface()
@@ -810,7 +822,7 @@ internal sealed partial class VisualEditorWindow : Window
             int textHit = HitText(p), hit = HitShape(p);
             if (textHit > hit) BeginText(p);
             else if (hit >= 0) SelectAndMove(hit, p, e.ClickCount, Keyboard.Modifiers);
-            else if (selectMode) status.Text = "図形または文字をクリックして選択";
+            else if (selectMode) status.Text = SelectionHint;
             else if (!HighlightActive) { drag = p; textBoxDrag = true; surface.CaptureMouse(); }
             else
             {
