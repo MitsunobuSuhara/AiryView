@@ -124,8 +124,14 @@ internal static class VisualEditorTests
             var mark = new EditMark(kind, new(30, 30), new(100, 80), "", Colors.Blue, 3);
             var editor = new InlineShapeEditor(mark, 1, new Size(200, 120), () => { }, () => { }, () => { });
             var grips = editor.Children.OfType<System.Windows.Controls.Primitives.Thumb>().ToArray();
+            if (mark.CanRotate)
+            {
+                Check(editor.ResizeHandlesForTest.Count == 8 && grips.Length == 9,
+                    kind + " has eight resize handles and a rotation grip");
+                continue;
+            }
             var moveMarker = grips[2].Template.LoadContent() as Border;
-            Check(grips.Length == (mark.CanRotate ? 4 : 3) && Math.Abs(grips[0].Width - 14) < .01 && Math.Abs(grips[1].Width - 14) < .01
+            Check(grips.Length == 3 && Math.Abs(grips[0].Width - 14) < .01 && Math.Abs(grips[1].Width - 14) < .01
                 && Math.Abs(grips[2].Width - 20) < .01 && moveMarker?.Child is TextBlock { Text: "✥" },
                 kind + " uses equal endpoint circles and a move symbol");
         }

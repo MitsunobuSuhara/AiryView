@@ -3,10 +3,33 @@ using System.Globalization;
 namespace AiryView;
 
 internal sealed record TextSegment(string Text, Color Color, double Size, string FontId, bool Bold);
-internal sealed record EditMark(string Kind, Point Start, Point End, string Text, Color Color, double Size, string FontId = "MS Gothic", bool Bold = false, Point[]? StrokePoints = null, Rect[]? HighlightBoxes = null, TextSegment[]? TextSegments = null, double? TextBoxWidth = null, double? TextBoxHeight = null, double Rotation = 0)
+internal sealed record EditMark(string Kind, Point Start, Point End, string Text, Color Color, double Size, string FontId = "MS Gothic", bool Bold = false, Point[]? StrokePoints = null, Rect[]? HighlightBoxes = null, TextSegment[]? TextSegments = null, double? TextBoxWidth = null, double? TextBoxHeight = null, double Rotation = 0,
+    Color? Fill = null, double Adjustment = .5, double LabelSize = 16, bool NoOutline = false)
 {
     internal Point Center => Start + (End - Start) * .5;
-    internal bool CanRotate => Kind is "ellipse" or "rectangle";
+    internal bool CanRotate => ShapeNames.IsFigure(Kind);
+    internal bool CanFill => ShapeNames.CanFill(Kind);
+    internal Guid FigureId { get; init; } = ShapeNames.IsFigure(Kind) ? Guid.NewGuid() : Guid.Empty;
+    internal ShapeAnchor? StartLink { get; init; }
+    internal ShapeAnchor? EndLink { get; init; }
+    internal bool IsLinkLine => Kind is "line" or "arrow" || ShapeNames.IsConnector(Kind);
+    internal EditMark Duplicate() => this with { FigureId = CanRotate ? Guid.NewGuid() : Guid.Empty, StartLink = null, EndLink = null };
+    internal EditMark Follow(Guid id, EditMark? figure)
+    {
+        if (id == Guid.Empty) return this;
+        var next = this;
+        if (StartLink is { } a && a.Id == id)
+            next = figure == null ? next with { StartLink = null } : next with { Start = a.Position(figure) };
+        if (EndLink is { } b && b.Id == id)
+            next = figure == null ? next with { EndLink = null } : next with { End = b.Position(figure) };
+        return next;
+    }
+    internal EditMark Offset(Vector delta) => delta.LengthSquared == 0 ? this : this with
+    {
+        Start = Start + delta, End = End + delta, StartLink = null, EndLink = null,
+        StrokePoints = StrokePoints?.Select(point => point + delta).ToArray(),
+        HighlightBoxes = HighlightBoxes?.Select(box => new Rect(box.TopLeft + delta, box.Size)).ToArray()
+    };
     internal RotateTransform RotationAroundCenter(double direction = 1) => new(Rotation * direction, Center.X, Center.Y);
 }
 internal sealed record EditFrame(BitmapSource? Image, double Width, double Height, EditMark[] Marks);
@@ -46,6 +69,16 @@ internal sealed class VisualEditModel
             && mark with { TextSegments = oldSegments } == previous && segments.SequenceEqual(oldSegments)) return;
         var marks = Frame.Marks.ToList();
         if (mark == null) marks.RemoveAt(index); else marks[index] = mark;
+        if (previous.CanRotate)
+            for (int i = 0; i < marks.Count; i++)
+                marks[i] = marks[i].Follow(previous.FigureId, mark);
+        Change(Frame with { Marks = marks.ToArray() });
+    }
+    internal void Reorder(int from, int to)
+    {
+        if (from == to) return;
+        var marks = Frame.Marks.ToList();
+        var mark = marks[from]; marks.RemoveAt(from); marks.Insert(to, mark);
         Change(Frame with { Marks = marks.ToArray() });
     }
     internal void Undo() { if (CanUndo) { redo.Add(Frame); Frame = undo[^1]; undo.RemoveAt(undo.Count - 1); } }
@@ -112,7 +145,7 @@ internal sealed class VisualEditModel
     }
 }
 
-internal static class EditDrawing
+internal static partial class EditDrawing
 {
     internal static IEnumerable<(PathGeometry Geometry, Color Color)> TextShapes(EditMark mark)
     {
@@ -143,7 +176,7 @@ internal static class EditDrawing
     }
     internal static Color Ink(EditMark mark) => mark.Kind.StartsWith("highlight", StringComparison.Ordinal) ? Color.FromArgb(96, mark.Color.R, mark.Color.G, mark.Color.B) : mark.Color;
     // 画面とPDFで同じ輪郭を使う。棒は矢じりの底で止め、先端へ重ねない。
-    private static Geometry ShapeGeometry(EditMark mark)
+    internal static Geometry ShapeGeometry(EditMark mark)
     {
         if (mark.Kind == "highlight-text" && mark.HighlightBoxes is not { Length: > 0 }) return Geometry.Empty;
         if (mark.HighlightBoxes is { Length: > 0 } boxes)
@@ -155,18 +188,23 @@ internal static class EditDrawing
         if (mark.StrokePoints is { Length: > 0 } points)
         {
             var path = new StreamGeometry();
-            using (var dc = path.Open()) { dc.BeginFigure(points[0], false, false); dc.PolyLineTo(points.Skip(1).ToArray(), true, false); }
+            using (var dc = path.Open())
+            {
+                dc.BeginFigure(points[0], false, false);
+                if (mark.Kind is "curve" or "scribble")
+                    for (int i = 1; i < points.Length; i++)
+                    {
+                        Point a = points[i - 1], b = points[i];
+                        dc.BezierTo(a + (b - points[Math.Max(0, i - 2)]) / 6, b - (points[Math.Min(i + 1, points.Length - 1)] - a) / 6, b, true, true);
+                    }
+                else dc.PolyLineTo(points.Skip(1).ToArray(), true, false);
+            }
             return path.GetWidenedPathGeometry(new Pen(Brushes.Black, mark.Size) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round, LineJoin = PenLineJoin.Round });
         }
         if (mark.Kind == "highlight") return new RectangleGeometry(new Rect(mark.Start, mark.End));
-        var pen = new Pen(Brushes.Black, mark.Size) { StartLineCap = PenLineCap.Round, EndLineCap = PenLineCap.Round };
-        if (mark.CanRotate)
-        {
-            Rect bounds = new(mark.Start, mark.End);
-            Geometry figure = mark.Kind == "ellipse" ? new EllipseGeometry(bounds) : new RectangleGeometry(bounds);
-            figure.Transform = mark.RotationAroundCenter();
-            return figure.GetWidenedPathGeometry(pen);
-        }
+        var pen = StrokePen(mark.Size);
+        if (mark.CanRotate) return Figure(mark).GetWidenedPathGeometry(pen);
+        if (ShapeNames.IsConnector(mark.Kind)) return Connector(mark, pen);
         Vector direction = mark.End - mark.Start;
         double distance = direction.Length;
         if (mark.Kind != "arrow" || distance < .01)
@@ -194,7 +232,11 @@ internal static class EditDrawing
             geometry = group;
         }
         else geometry = ShapeGeometry(mark);
-        var clipped = Geometry.Combine(geometry, new RectangleGeometry(new Rect(0, 0, width, height)), GeometryCombineMode.Intersect, null);
+        return Clip(geometry, width, height);
+    }
+    private static PathGeometry Clip(Geometry geometry, double width, double height)
+    {
+        var clipped = Geometry.Combine(geometry, new RectangleGeometry(new Rect(0, 0, width, height)), GeometryCombineMode.Intersect, null, .02, ToleranceType.Absolute);
         var result = clipped.GetFlattenedPathGeometry(.02, ToleranceType.Absolute);
         result.Freeze(); return result;
     }
@@ -220,6 +262,7 @@ internal static class EditDrawing
                 dc.DrawGeometry(new SolidColorBrush(color), null, geometry);
             return;
         }
-        dc.DrawGeometry(brush, null, ShapeGeometry(mark));
+        foreach (var (geometry, color) in Layers(mark))
+            dc.DrawGeometry(color == brush.Color ? brush : new SolidColorBrush(color), null, geometry);
     }
 }

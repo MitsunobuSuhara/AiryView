@@ -125,7 +125,7 @@ public partial class App : System.Windows.Application
             catch (Exception ex) { Directory.CreateDirectory("artifacts"); File.WriteAllText("artifacts/test-failure.txt", ex.ToString()); Shutdown(1); }
             return;
         }
-        if (e.Args.Contains("--editor-test") || e.Args.Contains("--image-editor-test"))
+        if (e.Args.Contains("--editor-test") || e.Args.Contains("--image-editor-test") || e.Args.Contains("--shape-test"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
             AiryView.MainWindow.SuppressRecentFilesForTest = true;
@@ -135,7 +135,12 @@ public partial class App : System.Windows.Application
                 error.Handled = true; Directory.CreateDirectory("artifacts");
                 File.WriteAllText("artifacts/test-failure.txt", error.Exception.ToString()); Shutdown(1);
             };
-            try { await VisualEditorTests.RunAsync(e.Args.Contains("--image-editor-test")); Shutdown(0); }
+            try
+            {
+                if (e.Args.Contains("--shape-test")) await VisualEditorWindow.TestShapesAsync();
+                else await VisualEditorTests.RunAsync(e.Args.Contains("--image-editor-test"));
+                Shutdown(0);
+            }
             catch (Exception ex) { File.WriteAllText("artifacts/test-failure.txt", ex.ToString()); Shutdown(1); }
             return;
         }

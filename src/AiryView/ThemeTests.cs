@@ -67,7 +67,18 @@ internal static class ThemeTests
             var center = button.PointToScreen(new Point(button.ActualWidth / 2, button.ActualHeight / 2));
             System.Windows.Forms.Cursor.Position = new System.Drawing.Point((int)center.X, (int)center.Y);
             System.Windows.Input.Mouse.Synchronize();
-            for (int i = 0; i < 50 && !button.IsMouseOver; i++) await Task.Delay(20);
+            for (int i = 0; i < 15 && !button.IsMouseOver; i++) await Task.Delay(20);
+            // デスクトップからの通知が届かない場合も、自ウィンドウの実座標でWPFのヒット判定を通す。
+            if (!button.IsMouseOver && PresentationSource.FromVisual(button) is System.Windows.Interop.HwndSource source)
+            {
+                var cursor = System.Windows.Forms.Cursor.Position;
+                var root = (UIElement)source.RootVisual;
+                var hit = root.InputHitTest(root.PointFromScreen(new Point(cursor.X, cursor.Y))) as DependencyObject;
+                Check(hit == button || hit != null && button.IsAncestorOf(hit), label + "の座標がボタン内にある");
+                TestMouse.NotifyPosition(button);
+                File.AppendAllText("artifacts/theme-tests/mouse-messages.txt",
+                    $"{label} hit={hit?.GetType().Name} over={System.Windows.Input.Mouse.DirectlyOver?.GetType().Name}\n");
+            }
             var chrome = (Border)button.Template.FindName(chromeName, button);
             var text = Descendants<TextBlock>(button).Where(block => !string.IsNullOrWhiteSpace(block.Text)).ToArray();
             if (!button.IsMouseOver && window != null)
@@ -130,9 +141,13 @@ internal static class ThemeTests
                 && ColorOf(fileCard.Background) == Resource("AiryPopupBackground")
                 && Descendants<TextBlock>(titleBar.FileOpenItem!).Any(label => label.Text == "開く" && Readable(label.Foreground, fileCard.Background)),
                 $"{theme}: タイトルバーのファイルメニュー");
+            // 自動試験中のポップアップによるマウスの占有を解き、中央の実座標で検査する。
+            bool staysOpen = titleBar.FileMenuPopup.StaysOpen;
+            titleBar.FileMenuPopup.StaysOpen = true;
             await CheckButtonHover(titleBar.FileOpenItem!, $"{theme}: ファイルメニューの「開く」", chromeName: "Surface");
             Capture(main, name + "-file-menu", fileCard);
             titleBar.FileMenuPopup.IsOpen = false;
+            titleBar.FileMenuPopup.StaysOpen = staysOpen;
             foreach (var editor in new[] { imageEditor, pdfEditor })
             {
                 editor.Activate(); editor.UpdateLayout();

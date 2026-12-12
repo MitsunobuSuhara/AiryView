@@ -31,6 +31,8 @@ internal sealed class ToolIconConverter : IValueConverter
 internal sealed class EditSurface : Canvas
 {
     internal int EditingMarkIndex = -1;
+    internal InlineShapeEditor? PreviewShape;
+    internal Point[] ConnectionPoints = [];
     internal EditFrame? Frame;
     internal BitmapSource? BackgroundImage;
     internal EditMark? PendingMark;
@@ -43,8 +45,16 @@ internal sealed class EditSurface : Canvas
         base.OnRender(dc);
         if (Frame == null) return;
         dc.DrawRectangle(Brushes.White, null, new Rect(0, 0, Width, Height));
-        EditDrawing.Draw(dc, Frame.Image ?? BackgroundImage, Width, Height, Frame.Marks.Where((_, index) => index != EditingMarkIndex));
+        var marks = PreviewShape == null
+            ? Frame.Marks.Where((_, index) => index != EditingMarkIndex)
+            : Frame.Marks.Select((mark, index) => index == EditingMarkIndex ? PreviewShape.Mark : mark.Follow(PreviewShape.Mark.FigureId, PreviewShape.Mark));
+        EditDrawing.Draw(dc, Frame.Image ?? BackgroundImage, Width, Height, marks);
         if (PendingMark != null) EditDrawing.DrawMark(dc, PendingMark);
+        foreach (Point point in ConnectionPoints)
+        {
+            bool attached = PendingMark is { } line && (line.Start == point || line.End == point);
+            dc.DrawEllipse(attached ? Brushes.DodgerBlue : Brushes.White, new Pen(Brushes.DodgerBlue, 1.5 * CropHandleUnit), point, 4 * CropHandleUnit, 4 * CropHandleUnit);
+        }
         if (PendingTextBox is { } textBox)
             dc.DrawRectangle(null, new Pen(Brushes.DodgerBlue, CropHandleUnit) { DashStyle = DashStyles.Dash }, textBox);
         if (PendingMark is { Kind: "arrow" } arrow)
@@ -78,7 +88,7 @@ internal sealed class EditSurface : Canvas
 }
 
 // 閲覧中は生成しない。PDFも編集中の1ページだけをプレビューに保持する。
-internal sealed class VisualEditorWindow : Window
+internal sealed partial class VisualEditorWindow : Window
 {
     internal static int CreatedCount { get; private set; }
     private readonly PdfDocument? pdf;
@@ -159,15 +169,23 @@ internal sealed class VisualEditorWindow : Window
     private Button ToolButton(Panel panel, string name, bool method = false)
     {
         var button = Iconize(new Button(), name, ToolIconConverter.For(name).ToString(CultureInfo.InvariantCulture));
-        button.Click += (_, _) => { if (method) highlightMethod.SelectedItem = name; else tool.SelectedItem = name; };
+        button.Click += (_, _) =>
+        {
+            if (selectMode || insertion != null || cropMode) SetShapeTool(null, false);
+            if (method) highlightMethod.SelectedItem = name; else tool.SelectedItem = name;
+            UpdateDrawingHint(); UpdateToolButtons();
+        };
         (method ? methodButtons : toolButtons)[name] = button;
         panel.Children.Add(button);
         return button;
     }
     private void UpdateToolButtons()
     {
-        methodStrip.Visibility = tool.SelectedItem as string == "ハイライト" ? Visibility.Visible : Visibility.Collapsed;
-        foreach (var pair in toolButtons) Select(pair.Value, pair.Key == tool.SelectedItem as string);
+        bool quick = !selectMode && insertion == null && !cropMode;
+        methodStrip.Visibility = quick && tool.SelectedItem as string == "ハイライト" ? Visibility.Visible : Visibility.Collapsed;
+        Select(selectButton, selectMode);
+        Select(gallery.Launcher, insertion != null);
+        foreach (var pair in toolButtons) Select(pair.Value, quick && pair.Key == tool.SelectedItem as string);
         foreach (var pair in methodButtons) Select(pair.Value, pair.Key == highlightMethod.SelectedItem as string);
         static void Select(Button button, bool selected)
         {
@@ -237,6 +255,10 @@ internal sealed class VisualEditorWindow : Window
         Button(commands, "－", () => SetZoom(zoom / 1.25)).ToolTip = "縮小 / Ctrl＋マウスホイール下";
         Button(commands, "＋", () => SetZoom(zoom * 1.25)).ToolTip = "拡大 / Ctrl＋マウスホイール上";
         Iconize(Button(commands, "全体表示", Fit), "全体表示", CommandIcon("全体表示"));
+        selectButton = Iconize(Button(commands, "選択と移動", () => SetShapeTool(null, true)), "選択と移動", "M3,2 L17,11 L10,12 L7,19 Z");
+        gallery = new ShapeGallery(preset => SetShapeTool(preset, false));
+        commands.Children.Add(gallery.Launcher);
+        gallery.Launcher.PreviewMouseLeftButtonDown += (_, _) => CommitEdits();
         if (isPdf)
         {
             Iconize(AsyncButton(commands, "前のページ", () => LoadPage(page - 1)), "前のページ", CommandIcon("前のページ"));
@@ -294,7 +316,17 @@ internal sealed class VisualEditorWindow : Window
         else { fontSize.Text = "14"; stroke.Text = "2"; }
         status.Text = "用紙をドラッグして追加";
         surface.MouseLeftButtonDown += PointerDown; surface.MouseMove += PointerMove; surface.MouseLeftButtonUp += PointerUp;
-        surface.LostMouseCapture += (_, _) => CancelDrag();
+        surface.LostMouseCapture += (_, e) => { if (e.OriginalSource == surface) CancelDrag(); };
+        surface.MouseRightButtonDown += OpenShapeMenu;
+        surface.PreviewTextInput += (_, e) =>
+        {
+            if (Keyboard.FocusedElement == surface && shapeEditor?.Mark.CanFill == true && labelInput == null &&
+                !string.IsNullOrEmpty(e.Text) && !char.IsControl(e.Text[0]))
+            {
+                EditLabel();
+                if (labelInput != null) { labelInput.SelectedText = e.Text; labelInput.CaretIndex = labelInput.Text.Length; e.Handled = true; }
+            }
+        };
         Deactivated += (_, _) => { if (cropPopup != null) cropPopup.IsOpen = false; };
         Activated += (_, _) => UpdateCropPopup();
         tool.SelectionChanged += (_, _) => { CommitEdits(); CancelCrop(); highlightMethod.Visibility = tool.SelectedItem as string == "ハイライト" ? Visibility.Visible : Visibility.Collapsed; if (IsRangeHighlightTool || IsFreehandTool) color.SelectedIndex = 6; else if (ToolName == "文字") color.SelectedIndex = 1; if (IsFreehandTool) stroke.Text = "14"; };
@@ -304,7 +336,7 @@ internal sealed class VisualEditorWindow : Window
         fontSize.TextChanged += (_, _) =>
         {
             if (!syncingFormat && double.TryParse(fontSize.Text, out double size) && size is > 0 and <= 1000)
-                textEditor?.SetSize(size);
+            { textEditor?.SetSize(size); UpdateLabelFormat(); }
         };
         stroke.TextChanged += (_, _) => UpdateShapeAppearance();
         color.SelectionChanged += (_, _) =>
@@ -318,13 +350,15 @@ internal sealed class VisualEditorWindow : Window
         colorSwatch.Background = new SolidColorBrush(EditorInkColors.At(color.SelectedIndex));
         font.SelectionChanged += (_, _) =>
         {
-            if (!syncingFormat && font.SelectedItem is EditorFont selected) textEditor?.SetFamily(selected.Id);
+            if (!syncingFormat && font.SelectedItem is EditorFont selected) { textEditor?.SetFamily(selected.Id); UpdateLabelFormat(); }
         };
-        bold.Checked += (_, _) => { if (!syncingFormat) textEditor?.SetBold(true); };
-        bold.Unchecked += (_, _) => { if (!syncingFormat) textEditor?.SetBold(false); };
+        bold.Checked += (_, _) => { if (!syncingFormat) { textEditor?.SetBold(true); UpdateLabelFormat(); } };
+        bold.Unchecked += (_, _) => { if (!syncingFormat) { textEditor?.SetBold(false); UpdateLabelFormat(); } };
         PreviewKeyDown += async (_, e) =>
         {
             if (busy) return;
+            try { if (ShapeKey(e.Key, Keyboard.Modifiers, Keyboard.FocusedElement)) { e.Handled = true; return; } }
+            catch (Exception ex) { e.Handled = true; ShowError(ex); return; }
             if (e.Key == Key.Delete && Keyboard.FocusedElement is not System.Windows.Controls.Primitives.TextBoxBase
                 && DeleteSelectedObject()) { e.Handled = true; return; }
             if ((textEditor != null || shapeEditor != null) && e.Key == Key.Escape)
@@ -341,9 +375,9 @@ internal sealed class VisualEditorWindow : Window
         Closing += (_, e) =>
         {
             if (busy) { e.Cancel = true; return; }
-            try { CommitEdits(); } catch (Exception ex) { e.Cancel = true; ShowError(ex); return; }
+            try { FinishInsertion(); CommitEdits(); } catch (Exception ex) { e.Cancel = true; ShowError(ex); return; }
             if (pages.Values.Any(m => m.Dirty) && !SoftConfirmDialog.AskDiscard(this)) e.Cancel = true;
-            if (!e.Cancel && cropPopup != null) cropPopup.IsOpen = false;
+            if (!e.Cancel) { gallery.Close(); if (cropPopup != null) cropPopup.IsOpen = false; }
         };
     }
     internal VisualEditorWindow(string path, BitmapSource image, int rotation, Func<string, Task> open, Func<string, bool> isOpen)
@@ -376,15 +410,15 @@ internal sealed class VisualEditorWindow : Window
         for (DependencyObject? current = item; current != null; current = current is Visual
             ? VisualTreeHelper.GetParent(current) ?? LogicalTreeHelper.GetParent(current)
             : LogicalTreeHelper.GetParent(current))
-            if (ReferenceEquals(current, textEditor) || ReferenceEquals(current, shapeEditor)) return true;
+            if (ReferenceEquals(current, textEditor) || ReferenceEquals(current, shapeEditor) || ReferenceEquals(current, labelInput)) return true;
         return false;
     }
     internal bool IsTextEditorChildForTest(DependencyObject item) => IsTextEditorChild(item);
-    internal void BeginText(Point point)
+    internal void BeginText(Point point, bool create = false)
     {
         if (model == null) return;
-        CommitEdits(); editingIndex = HitText(point);
-        EditMark mark = editingIndex >= 0 ? model.Frame.Marks[editingIndex] : Mark(point, point);
+        CommitEdits(); editingIndex = create ? -1 : HitText(point);
+        EditMark mark = editingIndex >= 0 ? model.Frame.Marks[editingIndex] : create ? NewText(point) : Mark(point, point);
         if (editingIndex < 0 && model.Frame.Marks.Length >= 500) throw new IOException("1ページの書き込みは500個までです。");
         fontSize.Text = mark.Size.ToString(CultureInfo.CurrentCulture);
         font.SelectedItem = EditorFonts.Choices.FirstOrDefault(item => item.Id == mark.FontId) ?? EditorFonts.Choices[0]; bold.IsChecked = mark.Bold;
@@ -425,12 +459,12 @@ internal sealed class VisualEditorWindow : Window
         try
         {
             EditMark mark = textEditor?.Mark ?? shapeEditor!.Mark;
-            if (textEditor != null)
+            if (textEditor != null || mark.CanFill)
             {
-                font.SelectedItem = EditorFonts.Choices.First(item => item.Id == mark.FontId);
-                fontSize.Text = mark.Size.ToString(CultureInfo.CurrentCulture); bold.IsChecked = mark.Bold;
+                font.SelectedItem = EditorFonts.Choices.FirstOrDefault(item => item.Id == mark.FontId) ?? EditorFonts.Choices[0];
+                fontSize.Text = (textEditor != null ? mark.Size : mark.LabelSize).ToString(CultureInfo.CurrentCulture); bold.IsChecked = mark.Bold;
             }
-            else stroke.Text = mark.Size.ToString(CultureInfo.CurrentCulture);
+            if (shapeEditor != null) stroke.Text = mark.Size.ToString(CultureInfo.CurrentCulture);
             color.SelectedIndex = EditorInkColors.IndexOf(mark.Color);
         }
         finally { syncingFormat = false; }
@@ -451,24 +485,15 @@ internal sealed class VisualEditorWindow : Window
         shapeEditor = new InlineShapeEditor(mark, zoom, new Size(model.Frame.Width, model.Frame.Height), CommitEdits, CancelEdits,
             () => { if (editingIndex >= 0) model.Replace(editingIndex, null); CancelEdits(); UpdateSurface(); }, pdf == null ? "px" : "pt");
         shapeEditor.AppearanceChanged += SyncInlineFormatting;
-        shapeEditor.RotationCompleted += (before, after) =>
-        {
-            // 描いた直後でも、図形を置く操作と回す操作は別々に戻せる。
-            if (editingIndex < 0)
-            {
-                editingIndex = model.Frame.Marks.Length;
-                model.Add(before);
-            }
-            else model.Replace(editingIndex, before);
-            model.Replace(editingIndex, after);
-            surface.EditingMarkIndex = editingIndex;
-            UpdateSurface();
-            surface.Focus();
-        };
+        shapeEditor.EditCompleted += RecordShapeEdit;
+        shapeEditor.EditTextRequested += EditLabel;
+        if (mark.IsLinkLine) shapeEditor.SnapEndpoint = (line, first) => Connect(line, first, showPoints: false);
+        SyncInlineFormatting();
         shapeEditor.SaveRequested += async () => { try { await SaveAsync(); } catch (Exception ex) { ShowError(ex); } };
         shapeEditor.ZoomRequested += delta => HandleEditorWheel(delta, true, Mouse.GetPosition(viewer));
         surface.EditingMarkIndex = index; surface.Children.Add(shapeEditor); surface.InvalidateVisual();
-        status.Text = mark.CanRotate ? "角で大きさを調整 · 中央で移動 · ↻ で回転" : "丸をドラッグして調整 · 中央で移動";
+        UpdatePreviewOrder();
+        status.Text = mark.CanRotate ? "ドラッグで移動 · 白い丸でサイズ変更 · ↻ で回転 · Ctrl+D で複製" + (mark.CanFill ? " · ダブルクリックで文字入力" : "") : "両端で長さと向きを調整 · ドラッグで移動";
     }
     private int HitShape(Point point)
     {
@@ -476,19 +501,7 @@ internal sealed class VisualEditorWindow : Window
         for (int i = model.Frame.Marks.Length - 1; i >= 0; i--)
         {
             EditMark mark = model.Frame.Marks[i]; if (mark.Kind == "text") continue;
-            if (mark.Kind.StartsWith("highlight", StringComparison.Ordinal))
-            {
-                if (EditDrawing.Outline(mark, model.Frame.Width, model.Frame.Height).FillContains(point)) return i;
-                continue;
-            }
-            if (mark.Kind is "rectangle" or "ellipse")
-            {
-                if (EditDrawing.Outline(mark with { Size = Math.Max(mark.Size, 6 / zoom) }, model.Frame.Width, model.Frame.Height).FillContains(point)) return i;
-                continue;
-            }
-            Vector line = mark.End - mark.Start;
-            double t = line.LengthSquared < .0001 ? 0 : Math.Clamp(Vector.Multiply(point - mark.Start, line) / line.LengthSquared, 0, 1);
-            if ((point - (mark.Start + line * t)).Length <= Math.Max(6 / zoom, mark.Size * 2)) return i;
+            if (EditDrawing.Hit(mark, point, zoom)) return i;
         }
         return -1;
     }
@@ -510,6 +523,7 @@ internal sealed class VisualEditorWindow : Window
     private void ChangeHistory(bool redoEdit)
     {
         if (model == null) return;
+        if (insertion != null) SetShapeTool(null, true);
         if (cropMode) CancelCrop();
         if (textEditor != null) CommitEdits();
         if (shapeEditor is { } editor)
@@ -526,6 +540,7 @@ internal sealed class VisualEditorWindow : Window
     internal void CommitEdits()
     {
         if (model == null) return;
+        if (labelInput != null) FinishLabel(true);
         if (shapeEditor != null)
         {
             if (editingIndex >= 0) model.Replace(editingIndex, shapeEditor.Mark); else model.Add(shapeEditor.Mark);
@@ -539,9 +554,11 @@ internal sealed class VisualEditorWindow : Window
     }
     internal void CancelEdits()
     {
+        if (labelInput != null) FinishLabel(false);
+        if (bodyStart != null) EndBodyMove(true);
         if (textEditor != null) { textEditor.ClosePalette(); surface.Children.Remove(textEditor); }
         if (shapeEditor != null) { shapeEditor.ClosePalette(); surface.Children.Remove(shapeEditor); }
-        textEditor = null; shapeEditor = null; editingIndex = -1; surface.EditingMarkIndex = -1; surface.InvalidateVisual();
+        textEditor = null; shapeEditor = null; editingIndex = -1; surface.EditingMarkIndex = -1; surface.PreviewShape = null; surface.InvalidateVisual();
         status.Text = "用紙をドラッグして追加";
     }
     private void SetBusy(bool value) { busy = value; controls.IsEnabled = !value; surface.IsEnabled = !value; }
@@ -683,7 +700,7 @@ internal sealed class VisualEditorWindow : Window
     private void StartCrop()
     {
         if (model == null) return;
-        CancelEdits(); cropMode = true; SetCropSelection(null);
+        SetShapeTool(null, false); cropMode = true; SetCropSelection(null); UpdateToolButtons();
         status.Text = "切り抜く範囲をドラッグ。選択後は内側をドラッグして移動、角で大きさを調整。近くの操作ウィンドウで確定または取消できます。";
         UpdateCropButtons();
     }
@@ -711,7 +728,7 @@ internal sealed class VisualEditorWindow : Window
     {
         CancelDrag(); cropMode = false; surface.Cursor = Cursors.Arrow; SetCropSelection(null);
         if (cropPopup != null) cropPopup.IsOpen = false;
-        UpdateCropButtons();
+        UpdateCropButtons(); UpdateToolButtons();
     }
     private int CropHandle(Point p)
     {
@@ -782,7 +799,7 @@ internal sealed class VisualEditorWindow : Window
     private void PointerDown(object sender, MouseButtonEventArgs e)
     {
         if (model == null || busy) return;
-        if ((textEditor != null || shapeEditor != null) && e.OriginalSource is DependencyObject origin && IsTextEditorChild(origin)) return;
+        if (e.OriginalSource is DependencyObject origin && origin != shapeEditor && IsTextEditorChild(origin)) return;
         try
         {
             surface.Focus(); Point p = Position(e); CommitEdits();
@@ -791,10 +808,11 @@ internal sealed class VisualEditorWindow : Window
                 cropHandle = CropHandle(p); cropAtDragStart = cropSelection ?? Rect.Empty;
                 drag = p; surface.CaptureMouse(); e.Handled = true; return;
             }
-            int textHit = HitText(p);
-            int hit = textHit < 0 ? HitShape(p) : -1;
-            if (textHit >= 0) BeginText(p);
-            else if (hit >= 0) BeginShape(model.Frame.Marks[hit], hit);
+            if (insertion != null) { StartInsert(p, e.ClickCount); e.Handled = true; return; }
+            int textHit = HitText(p), hit = HitShape(p);
+            if (textHit > hit) BeginText(p);
+            else if (hit >= 0) SelectAndMove(hit, p, e.ClickCount, Keyboard.Modifiers);
+            else if (selectMode) status.Text = "図形または文字をクリックして選択";
             else if (ToolName == "文字") { drag = p; textBoxDrag = true; surface.CaptureMouse(); }
             else
             {
@@ -804,10 +822,12 @@ internal sealed class VisualEditorWindow : Window
             }
             e.Handled = true;
         }
-        catch (Exception ex) { ShowError(ex); }
+        catch (Exception ex) { CancelDrag(); ShowError(ex); }
     }
     private void PointerMove(object sender, MouseEventArgs e)
     {
+        if (bodyStart.HasValue) { MoveBody(Position(e)); return; }
+        if (insertion != null) { PreviewInsert(Position(e)); return; }
         if (drag is not { } start)
         {
             if (IsCropTool)
@@ -832,10 +852,12 @@ internal sealed class VisualEditorWindow : Window
     }
     private void PointerUp(object sender, MouseButtonEventArgs e)
     {
+        if (bodyStart.HasValue) { MoveBody(Position(e)); EndBodyMove(false); e.Handled = true; return; }
         if (drag is not { } start || model == null) return;
         Point end = Position(e);
         try
         {
+            if (insertion != null) { CompleteInsert(start, end, Keyboard.Modifiers); e.Handled = true; return; }
             if (textBoxDrag)
             {
                 CancelDrag(); CompleteTextDrag(start, end); e.Handled = true; return;
@@ -864,10 +886,17 @@ internal sealed class VisualEditorWindow : Window
         textEditor?.Input.Focus();
         return textEditor != null;
     }
-    private void CancelDrag() { drag = null; textBoxDrag = false; freehandPoints.Clear(); surface.PendingMark = null; surface.PendingTextBox = null; if (surface.IsMouseCaptured) surface.ReleaseMouseCapture(); surface.InvalidateVisual(); }
+    private void CancelDrag()
+    {
+        if (bodyStart.HasValue) EndBodyMove(true);
+        drag = null; textBoxDrag = false; freehandPoints.Clear(); surface.PendingMark = null; surface.PendingTextBox = null; surface.ConnectionPoints = [];
+        if (surface.IsMouseCaptured) surface.ReleaseMouseCapture();
+        surface.InvalidateVisual();
+    }
     private async Task LoadPage(int target)
     {
         if (busy || pdf == null || target < 0 || target >= pdf.Count) return;
+        FinishInsertion(); CommitEdits();
         SetBusy(true);
         try
         {
@@ -884,7 +913,7 @@ internal sealed class VisualEditorWindow : Window
     private async Task SaveAsync()
     {
         if (busy || model == null) return;
-        CommitEdits();
+        FinishInsertion(); CommitEdits();
         var dialog = new SaveFileDialog { Title = "原本を残して別名で保存", InitialDirectory = System.IO.Path.GetDirectoryName(source), FileName = System.IO.Path.GetFileNameWithoutExtension(source) + "_編集済み", Filter = pdf == null ? "PNG画像|*.png|JPEG画像|*.jpg;*.jpeg" : "PDF|*.pdf", DefaultExt = pdf == null ? ".png" : ".pdf", AddExtension = true, OverwritePrompt = true };
         if (dialog.ShowDialog(this) != true) return;
         if (isOpen(dialog.FileName)) throw new IOException("開いているファイルには上書きできません。別の名前を指定してください。");
@@ -904,9 +933,7 @@ internal sealed class VisualEditorWindow : Window
         if (string.Equals(System.IO.Path.GetFullPath(destination), System.IO.Path.GetFullPath(pdf.Path), StringComparison.OrdinalIgnoreCase)) throw new IOException("原本とは別の名前で保存してください。");
         var drawings = pages.Where(p => p.Value.Frame.Marks.Length > 0).Select(p =>
             new PdfDrawingPage(p.Key, p.Value.Frame.Width, p.Value.Frame.Height,
-                p.Value.Frame.Marks.SelectMany(m => m.Kind == "text" && m.TextSegments is { Length: > 0 }
-                    ? EditDrawing.TextShapes(m).Select(shape => new PdfDrawingShape(shape.Geometry, shape.Color))
-                    : [new PdfDrawingShape(EditDrawing.Outline(m, p.Value.Frame.Width, p.Value.Frame.Height), EditDrawing.Ink(m))]).ToArray())).ToArray();
+                p.Value.Frame.Marks.SelectMany(m => EditDrawing.PdfLayers(m, p.Value.Frame.Width, p.Value.Frame.Height)).ToArray())).ToArray();
         if (drawings.Length == 0) throw new IOException("書き込みを追加してから保存してください。");
         await Task.Run(() => pdf.SaveDrawings(destination, drawings));
         foreach (var model in pages.Values) model.MarkSaved();

@@ -9,6 +9,8 @@ namespace AiryView;
 internal sealed class InlineShapeEditor : Canvas
 {
     internal EditMark Mark { get; private set; }
+    internal bool DrawInSurface { get; set; }
+    internal Func<EditMark, bool, EditMark>? SnapEndpoint { get; set; }
     private readonly Thumb start, end;
     private readonly Thumb? move, rotate, adjust;
     private readonly List<Thumb> resizeHandles = [];
@@ -141,7 +143,7 @@ internal sealed class InlineShapeEditor : Canvas
         if (mark.Kind == "ellipse")
         {
             circleToggle = new CheckBox { Content = "真円", VerticalAlignment = VerticalAlignment.Center,
-                IsChecked = Math.Abs(Math.Abs(mark.End.X - mark.Start.X) - Math.Abs(mark.End.Y - mark.Start.Y)) < .01,
+                IsChecked = false,
                 ToolTip = "縦横を同じ大きさにして、真円を保つ" };
             circleToggle.Checked += (_, _) => { if (!syncing) ChangeFormat(MakeCircle); };
             commands.Children.Add(circleToggle);
@@ -432,7 +434,9 @@ internal sealed class InlineShapeEditor : Canvas
             Point Map(Point p) => new(next.Left + (p.X - old.Left) * next.Width / Math.Max(.1, old.Width), next.Top + (p.Y - old.Top) * next.Height / Math.Max(.1, old.Height));
             Mark = Mark with { StrokePoints = Mark.StrokePoints?.Select(Map).ToArray(), HighlightBoxes = Mark.HighlightBoxes?.Select(b => new Rect(Map(b.TopLeft), Map(b.BottomRight))).ToArray() };
         }
-        Mark = Mark with { Start = startPoint, End = endPoint }; Refresh();
+        Mark = Mark with { Start = startPoint, End = endPoint };
+        if (SnapEndpoint != null) Mark = SnapEndpoint(Mark, first);
+        Refresh();
     }
     internal void MoveBy(Vector delta)
     {
@@ -524,6 +528,7 @@ internal sealed class InlineShapeEditor : Canvas
         }
         selected.Inflate(12 * unit, 12 * unit);
         palette.PlacementRectangle = selected;
+        if (DrawInSurface && Parent is EditSurface surface) surface.InvalidateVisual();
         RepositionPalette();
         UpdateArrowPreview();
         InvalidateVisual();
@@ -538,7 +543,7 @@ internal sealed class InlineShapeEditor : Canvas
     protected override void OnRender(DrawingContext context)
     {
         base.OnRender(context);
-        EditDrawing.DrawMark(context, Mark);
+        if (!DrawInSurface) EditDrawing.DrawMark(context, Mark);
         if (rotate != null)
         {
             var frame = new Pen(new SolidColorBrush(Color.FromRgb(102, 120, 136)), unit);
