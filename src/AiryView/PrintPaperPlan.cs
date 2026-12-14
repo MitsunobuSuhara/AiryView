@@ -34,7 +34,7 @@ internal static class PrintPaperPlan
         {
             Size source = sourceSize(page);
             var paper = MatchPaper(supported, source) ?? throw new ArgumentException(
-                $"PDF {page + 1}ページ（{source.Width:F1} × {source.Height:F1} mm）に合う用紙が、このプリンターにはありません。\n「ページごとに原本の用紙・向きに合わせる」をオフにして、出力する用紙を選べます。");
+                $"{page + 1}ページ目（{source.Width:F1} × {source.Height:F1} mm）に合う用紙が、このプリンターにはありません。\n「ページごとに原本の用紙・向きに合わせる」をオフにして、出力する用紙を選べます。");
             var settings = (PageSettings)printer.DefaultPageSettings.Clone();
             settings.PaperSize = paper;
             settings.Landscape = (source.Width > source.Height) != (paper.Width > paper.Height);
@@ -45,11 +45,11 @@ internal static class PrintPaperPlan
                 double expectedWidth = (settings.Landscape ? paper.Height : paper.Width) * .254;
                 double expectedHeight = (settings.Landscape ? paper.Width : paper.Height) * .254;
                 if (Math.Abs(geometry.Paper.Width - expectedWidth) > 2 || Math.Abs(geometry.Paper.Height - expectedHeight) > 2)
-                    throw new IOException($"プリンターがPDF {page + 1}ページの用紙・向きに対応できません。詳細設定の用紙を確認してください。");
+                    throw new IOException($"プリンターが{page + 1}ページ目の用紙・向きに対応できません。詳細設定の用紙を確認してください。");
                 geometries.Add(key, geometry);
             }
             var sheet = PrintLayout.Build(sourceSize, [page], geometry.Paper, geometry.Printable, options, selection)[0];
-            output.Add(new(sheet with { Label = $"PDF {page + 1}ページ" }, settings));
+            output.Add(new(sheet with { Label = $"{page + 1}ページ" }, settings));
         }
         if (output.Count == 0) throw new ArgumentException("印刷するページがありません。");
         return printer.PrinterSettings.Duplex is Duplex.Vertical or Duplex.Horizontal ? PadDuplex(output) : output;
@@ -79,7 +79,7 @@ internal static class PrintPaperPlan
         return $"{name} {(sheet.Layout.Paper.Width > sheet.Layout.Paper.Height ? "横" : "縦")}";
     }
 
-    internal static bool Print(PdfDocument document, PrintDocument printer, IReadOnlyList<PrintSheet> plan)
+    internal static bool Print(IPrintSource document, PrintDocument printer, IReadOnlyList<PrintSheet> plan)
     {
         int index = 0;
         bool completed = false;

@@ -7,7 +7,7 @@ namespace AiryView;
 
 public partial class PrintWindow : Window
 {
-    private readonly PdfDocument document;
+    private readonly IPrintSource document;
     private readonly int currentPage;
     private readonly Rect? selectedRegion;
     private readonly PrintDocument printer = new();
@@ -20,7 +20,7 @@ public partial class PrintWindow : Window
     private int side, previewVersion, settingsVersion;
     internal IReadOnlyList<PrintSheet> PlanForTest => printPlan;
     internal Task ShowSideForTest(int index) { side = index; return ShowSide(); }
-    public PrintWindow(PdfDocument doc, int page, Rect? region)
+    public PrintWindow(IPrintSource doc, int page, Rect? region)
     {
         document = doc; currentPage = page; selectedRegion = region;
         InitializeComponent();
@@ -226,7 +226,7 @@ public partial class PrintWindow : Window
         Preview.Children.Clear();
         foreach (Placement item in sheet.Items)
         {
-            // 画面プレビューだけは軽量な画像。実印刷はPDFiumからプリンターへ直接描画する。
+            // 画面プレビューだけは軽量な画像。実印刷はプリンターの解像度で描き直す。
             double ratio = Math.Min(1, 1800 / Math.Max(item.Destination.Width * display, item.Destination.Height * display));
             BitmapSource bitmap = await Task.Run(() => document.Render(item.Page, Math.Max(1, (int)(item.Destination.Width * display * ratio)), Math.Max(1, (int)(item.Destination.Height * display * ratio))));
             if (version != previewVersion) return;
@@ -326,7 +326,22 @@ public static class PrinterOutput
         }
         finally { graphics.ReleaseHdc(dc); }
     }
-    public static void Draw(PdfDocument document, Sheet sheet, PrintPageEventArgs args)
+    // 描画済みの画像をプリンターの指定範囲へ貼る。画素数は上限内に縮めて描画する。
+    internal static void DrawBitmap(IntPtr dc, int x, int y, int width, int height, Func<int, int, BitmapSource> render)
+    {
+        double factor = Math.Min(1, Math.Sqrt(24_000_000.0 / ((double)width * height)));
+        int w = Math.Max(1, (int)(width * factor)), h = Math.Max(1, (int)(height * factor));
+        var rendered = render(w, h); byte[] pixels = new byte[checked(w * h * 4)]; rendered.CopyPixels(pixels, w * 4, 0);
+        var pinned = GCHandle.Alloc(pixels, GCHandleType.Pinned);
+        try
+        {
+            using var bitmap = new System.Drawing.Bitmap(w, h, w * 4, System.Drawing.Imaging.PixelFormat.Format32bppRgb, pinned.AddrOfPinnedObject());
+            using var graphics = System.Drawing.Graphics.FromHdc(dc); graphics.PageUnit = System.Drawing.GraphicsUnit.Pixel;
+            graphics.DrawImage(bitmap, new System.Drawing.Rectangle(x, y, width, height));
+        }
+        finally { pinned.Free(); }
+    }
+    public static void Draw(IPrintSource document, Sheet sheet, PrintPageEventArgs args)
     {
         var graphics = args.Graphics ?? throw new IOException("プリンターの描画領域を取得できません。");
         IntPtr dc = graphics.GetHdc();

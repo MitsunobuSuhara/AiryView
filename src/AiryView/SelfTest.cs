@@ -347,7 +347,7 @@ public static class SelfTest
             var a4 = printer.PrinterSettings.PaperSizes.Cast<PaperSize>().First(p => p.Kind == PaperKind.A4);
             Check(PrintPaperPlan.MatchPaper([a4], new Size(420, 297)) == null, "未対応のA3を勝手にA4へ置き換えない");
             try { PrintPaperPlan.Build(printer, _ => new Size(123, 234), [0], new(PrintMode.Scale), true); Check(false, "未対応用紙の拒否"); }
-            catch (ArgumentException ex) { Check(ex.Message.Contains("PDF 1ページ"), "未対応用紙は対象ページを示して印刷を止める"); }
+            catch (ArgumentException ex) { Check(ex.Message.Contains("1ページ目"), "未対応用紙は対象ページを示して印刷を止める"); }
             ((CheckBox)print.FindName("MatchOriginalBox")).IsChecked = false;
             await print.RefreshAsync();
             Check(print.PlanForTest.All(s => s.Settings.PaperSize.Kind == PaperKind.A3 && s.Layout.Paper.Width > s.Layout.Paper.Height),
@@ -372,7 +372,69 @@ public static class SelfTest
                 "A3を表示中でも範囲を1ページにするとA4縦だけを選ぶ");
         }
         finally { print.Close(); }
+        await RunTextPrintPreviewAsync();
         File.WriteAllLines("artifacts/mixed-paper-test-results.txt", Results);
+    }
+    private static async Task RunTextPrintPreviewAsync()
+    {
+        string fixture = System.IO.Path.GetFullPath("artifacts/text-print-check.txt");
+        string body = string.Join("\n", Enumerable.Range(1, 160).Select(i => $"{i:000}行目 印刷プレビューの確認用の日本語テキストです。ABC abc 123"));
+        File.WriteAllText(fixture, body, new UTF8Encoding(false));
+        var window = new MainWindow(); window.Show();
+        PrintWindow? print = null;
+        try
+        {
+            await window.OpenPathsAsync([fixture]); window.UpdateLayout();
+            var fileMenu = (WindowTitleBar)((DockPanel)window.Content).Children[0];
+            Check(fileMenu.FilePrintItem?.IsEnabled == true, "TXTで印刷を有効にする");
+            var editor = (TextBox)window.FindName("TextEditor");
+            print = window.OpenTextPrintPreviewForTest();
+            Check(print != null, "TXTの印刷で印刷プレビューを開く");
+            if (print == null) return;
+            ((ComboBox)print.FindName("PrinterBox")).SelectedItem = "Microsoft Print to PDF";
+            print.Show(); await print.RefreshAsync();
+            Check(print.PlanForTest.Count >= 3, "長いTXTを複数ページへ割り付けてプレビューする");
+            Check(print.PlanForTest.All(s => s.Settings.PaperSize.Kind == PaperKind.A4 && !s.Settings.Landscape
+                && s.Layout.Items.All(p => Near(p.Scale, 1))), "TXTは既定でA4縦・100%で印刷する");
+            Check(((Button)print.FindName("PrintButton")).IsEnabled, "TXTのプレビュー完了後に印刷可能");
+            var preview = (Canvas)print.FindName("Preview");
+            Check(preview.Children.OfType<Image>().Any() && preview.Height > preview.Width, "TXTのページ画像を縦長の用紙に表示");
+            await print.ShowSideForTest(1);
+            Check(((TextBlock)print.FindName("SideLabel")).Text.StartsWith("2 /"), "TXTのプレビューで次の面へ移動");
+            Capture(print, "artifacts/text-print-preview.png");
+            var source = new TextPrintSource(editor.Text, fixture);
+            var first = source.Render(0, 420, 594);
+            byte[] pixels = new byte[420 * 594 * 4]; first.CopyPixels(pixels, 420 * 4, 0);
+            int dark = 0; for (int i = 0; i < pixels.Length; i += 4) if (pixels[i] < 128 && pixels[i + 1] < 128 && pixels[i + 2] < 128) dark++;
+            int topMargin = 0; for (int y = 0; y < 594 && Enumerable.Range(0, 420).All(x => pixels[(y * 420 + x) * 4] > 200); y++) topMargin++;
+            Check(dark > 500 && pixels[0] > 240 && pixels[1] > 240 && pixels[2] > 240, "TXTのページを白い用紙に黒い文字で描画");
+            Check(topMargin >= 594 * 15 / 297 - 2, "TXTの上余白を15mm以上確保");
+            await Task.Run(() => source.Render(source.Count - 1, 210, 297));
+            Check(true, "別スレッドからのTXTページ描画");
+            ((ComboBox)print.FindName("ModeBox")).SelectedIndex = 2;
+            await print.RefreshAsync();
+            Check(print.PlanForTest.Count == (source.Count + 1) / 2, "TXTでも2ページを1枚にまとめて印刷");
+            ((ComboBox)print.FindName("ModeBox")).SelectedIndex = 0;
+            await print.RefreshAsync();
+            using var printer = new PrintDocument();
+            printer.PrinterSettings.PrinterName = "Microsoft Print to PDF";
+            printer.PrinterSettings.Duplex = Duplex.Simplex;
+            printer.OriginAtMargins = false;
+            printer.PrintController = new StandardPrintController();
+            printer.DefaultPageSettings.Margins = new Margins(0, 0, 0, 0);
+            var plan = PrintPaperPlan.Build(printer, source.SizeMm, Enumerable.Range(0, source.Count).ToArray(), new(PrintMode.Scale), true);
+            string output = System.IO.Path.GetFullPath("artifacts/text-printed.pdf");
+            if (File.Exists(output)) File.Delete(output);
+            printer.PrinterSettings.PrintToFile = true; printer.PrinterSettings.PrintFileName = output;
+            Check(await Task.Run(() => PrintPaperPlan.Print(source, printer, plan)), "TXTをWindowsの印刷経路でPDF出力する");
+            using (var result = new PdfDocument(output))
+            {
+                Check(result.Count == source.Count && Enumerable.Range(0, result.Count).All(i => Near(result.SizeMm(i).Width, 210, .6) && Near(result.SizeMm(i).Height, 297, .6)),
+                    "TXTの実出力PDFはプレビューと同じページ数・A4縦");
+                SaveImage(result.Render(result.Count - 1, 420, 594), "artifacts/text-printed-last.png");
+            }
+        }
+        finally { print?.Close(); window.Close(); }
     }
     public static async Task RunOpenBenchmarkAsync()
     {

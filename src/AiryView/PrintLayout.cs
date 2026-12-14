@@ -83,7 +83,7 @@ public static class PrintLayout
                 {
                     double x = printable.X - col * (printable.Width - overlap), y = printable.Y - row * (printable.Height - overlap);
                     Rect clip = Rect.Intersect(printable, new Rect(x, y, source.Width * scale, source.Height * scale));
-                    output.Add(new(paper, printable, [new(page, new Rect(x - source.X * scale, y - source.Y * scale, full.Width * scale, full.Height * scale), clip, scale)], $"PDF {page + 1}・行{row + 1}/{rows} 列{col + 1}/{cols}"));
+                    output.Add(new(paper, printable, [new(page, new Rect(x - source.X * scale, y - source.Y * scale, full.Width * scale, full.Height * scale), clip, scale)], $"{page + 1}ページ・行{row + 1}/{rows} 列{col + 1}/{cols}"));
                 }
             }
         }

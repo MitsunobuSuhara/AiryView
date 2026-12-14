@@ -3,7 +3,7 @@ using System.Windows.Documents;
 namespace AiryView;
 
 // 本体は文書を解析せず、必要なデータだけを制限されたワーカーと交換する。
-public sealed class PdfDocument : IDisposable
+public sealed class PdfDocument : IDisposable, IPrintSource
 {
     private readonly object gate = new();
     private readonly PdfSandboxProcess sandbox;
@@ -20,8 +20,8 @@ public sealed class PdfDocument : IDisposable
     public bool CanFill { get; }
     public double PrintPercent { get; set; } = 100;
     public PrintMode LastPrintMode { get; set; } = PrintMode.Scale;
-    internal double PosterOverlap { get; set; } = 5;
-    internal bool BookletRightBinding { get; set; }
+    public double PosterOverlap { get; set; } = 5;
+    public bool BookletRightBinding { get; set; }
     internal int WorkerIdForTest => sandbox.ProcessId;
     internal string WorkerInputForTest => System.IO.Path.Combine(sandbox.Folder,"input.pdf");
     public PdfDocument(string path, string? password = null)
@@ -81,17 +81,7 @@ public sealed class PdfDocument : IDisposable
     {
         CheckPage(index); if (!CanPrint) throw new IOException("印刷が制限されています。");
         if(width<=0 || height<=0 || width>100000 || height>100000) throw new IOException("印刷サイズが不正です。");
-        double factor=Math.Min(1,Math.Sqrt(24_000_000.0/((double)width*height)));
-        int w=Math.Max(1,(int)(width*factor)), h=Math.Max(1,(int)(height*factor));
-        var rendered=Render(index,w,h); byte[] pixels=new byte[checked(w*h*4)]; rendered.CopyPixels(pixels,w*4,0);
-        var pinned=System.Runtime.InteropServices.GCHandle.Alloc(pixels,System.Runtime.InteropServices.GCHandleType.Pinned);
-        try
-        {
-            using var bitmap=new System.Drawing.Bitmap(w,h,w*4,System.Drawing.Imaging.PixelFormat.Format32bppRgb,pinned.AddrOfPinnedObject());
-            using var graphics=System.Drawing.Graphics.FromHdc(dc); graphics.PageUnit=System.Drawing.GraphicsUnit.Pixel;
-            graphics.DrawImage(bitmap,new System.Drawing.Rectangle(x,y,width,height));
-        }
-        finally { pinned.Free(); }
+        PrinterOutput.DrawBitmap(dc,x,y,width,height,(w,h)=>Render(index,w,h));
     }
 
     public void Rotate(int index,int delta) { CheckPage(index); lock (gate) { Call(new { op="rotate",index,delta }); sizes.Remove(index); Dirty=rotationChanged=true; } }

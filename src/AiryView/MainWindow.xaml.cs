@@ -42,6 +42,8 @@ public partial class MainWindow : Window
         public double Zoom = 1;
         public byte[]? FileHash;
         public byte[]? OriginalCodes;
+        public double PrintPercent = 100;
+        public PrintMode PrintMode = PrintMode.Scale;
     }
     private TabState? Current => (Tabs.SelectedItem as TabItem)?.Tag as TabState;
     private TextTabState? CurrentText => (Tabs.SelectedItem as TabItem)?.Tag as TextTabState;
@@ -1435,20 +1437,21 @@ public partial class MainWindow : Window
         try
         {
             if (Current is { } state) { new PrintWindow(state.Document, state.Page, null) { Owner = this }.ShowDialog(); UpdatePageInfo(); }
-            else if (CurrentText is { Editable: true } text)
-            {
-                var dialog = new System.Windows.Controls.PrintDialog();
-                if (dialog.ShowDialog() == true)
-                {
-                    var document = LightweightTextRenderer.BuildPlain(text.LiveText);
-                    document.PagePadding = new Thickness(48); document.ColumnWidth = double.PositiveInfinity;
-                    document.PageWidth = dialog.PrintableAreaWidth; document.PageHeight = dialog.PrintableAreaHeight;
-                    dialog.PrintDocument(((System.Windows.Documents.IDocumentPaginatorSource)document).DocumentPaginator, string.IsNullOrEmpty(text.Path) ? "無題.txt" : System.IO.Path.GetFileName(text.Path));
-                }
-            }
+            else if (CurrentText is { Editable: true } text) ShowTextPrintPreview(text);
         }
         catch (Exception ex) { Error(ex); }
     }
+    // 編集中の本文をA4縦に割り付け、PDFと同じ印刷プレビューで確認してから印刷する。
+    private void ShowTextPrintPreview(TextTabState text)
+    {
+        var source = CreateTextPrintSource(text);
+        new PrintWindow(source, 0, null) { Owner = this }.ShowDialog();
+        text.PrintPercent = source.PrintPercent; text.PrintMode = source.LastPrintMode;
+    }
+    private static TextPrintSource CreateTextPrintSource(TextTabState text)
+        => new(text.LiveText, string.IsNullOrEmpty(text.Path) ? "無題.txt" : text.Path) { PrintPercent = text.PrintPercent, LastPrintMode = text.PrintMode };
+    internal PrintWindow? OpenTextPrintPreviewForTest()
+        => CurrentText is { Editable: true } text ? new PrintWindow(CreateTextPrintSource(text), 0, null) { Owner = this } : null;
     private void CalibrationClick(object s, RoutedEventArgs e)
     {
         string path = System.IO.Path.Combine(AppContext.BaseDirectory, "Samples", "print-check.pdf");
