@@ -13,7 +13,7 @@
 - 混在用紙テスト（--mixed-paper-test）に TXT 13項目を追加。160行のTXTを開いて3ページ以上・A4縦100%・印刷ボタン有効・面の移動・白地に黒文字・上余白15mm・別スレッド描画・2ページ割付・Microsoft Print to PDF での実出力（ページ数とA4縦が一致）を確認。画像は text-print-preview.png と text-printed-last.png。
 - 作業ツリーを scratch にコピーしてビルドし、全8種のテストを実行した。--theme-test の「開いた文字パレットの即時切替」は不安定（変更前のHEADでも失敗→再実行で成功。今回3回中2回成功）。その他7種は成功。
 - リポジトリ直下の artifacts\app と bin では、PDFの隔離ワーカーが起動直後に終了して --self-test が失敗する（2026-12-14-release-2.1.88.md 参照）。そのため検証は scratch で行った。
-- Program Files への導入、実プリンターでの紙出力は未実施。
+- 実プリンターでの紙出力は未確認（導入は下記）。
 
 ## 導入と公開
 
