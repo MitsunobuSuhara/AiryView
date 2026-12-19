@@ -94,12 +94,12 @@
    </Grid>
    </ScrollViewer>
    <ScrollViewer x:Name="ImageViewer" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" Background="{DynamicResource AiryCanvas}" PreviewMouseWheel="ImageWheel"><Image x:Name="ReaderImage" Stretch="Fill" HorizontalAlignment="Center" VerticalAlignment="Center" MouseLeftButtonDown="ImageClick"/></ScrollViewer>
-   <Grid x:Name="TextEditorArea" Visibility="Collapsed">
+   <Grid x:Name="TextEditorArea" Visibility="Collapsed" PreviewMouseWheel="TextWheel">
     <Grid.RowDefinitions><RowDefinition Height="*"/><RowDefinition Height="Auto"/></Grid.RowDefinitions>
     <TextBox x:Name="TextEditor" Grid.Row="0" AcceptsReturn="True" AcceptsTab="True" TextWrapping="NoWrap" FontFamily="Cascadia Mono, Consolas, Yu Gothic UI" FontSize="15" Padding="28,22" Margin="0" BorderThickness="0" Background="{DynamicResource AiryEditorBackground}" Foreground="{DynamicResource AiryEditorForeground}" SelectionBrush="{DynamicResource AiryEditorSelection}" SelectionTextBrush="{DynamicResource AiryEditorForeground}" SelectionOpacity="{DynamicResource AiryEditorSelectionOpacity}" VerticalScrollBarVisibility="Auto" HorizontalScrollBarVisibility="Auto" TextChanged="TextEditorChanged" SelectionChanged="TextEditorSelectionChanged"/>
     <TextBlock Grid.Row="1" FontSize="12" Foreground="{DynamicResource AiryInkSecondary}" Background="{DynamicResource AirySurface}" Padding="28,6">ⓘ 点付きの「<Run Text="0" FontFamily="Cascadia Mono, Consolas, Yu Gothic UI" FontSize="15"/>」はフォントの見た目です。文字そのものは普通の数字の0です。</TextBlock>
    </Grid>
-   <FlowDocumentScrollViewer x:Name="MarkdownViewer" Visibility="Collapsed" PreviewMouseWheel="MarkdownWheel" Background="{DynamicResource AiryEditorBackground}" Foreground="{DynamicResource AiryEditorForeground}" VerticalScrollBarVisibility="Auto" IsSelectionEnabled="True" MinZoom="10" MaxZoom="800"/>
+   <FlowDocumentScrollViewer x:Name="MarkdownViewer" Visibility="Collapsed" PreviewMouseWheel="TextWheel" Background="{DynamicResource AiryEditorBackground}" Foreground="{DynamicResource AiryEditorForeground}" VerticalScrollBarVisibility="Auto" IsSelectionEnabled="True" MinZoom="10" MaxZoom="800"/>
    <ScrollViewer x:Name="Viewer" Visibility="Collapsed" HorizontalScrollBarVisibility="Auto" VerticalScrollBarVisibility="Auto" PreviewMouseWheel="ViewerWheel" ScrollChanged="ViewerScrolled">
     <StackPanel x:Name="PagesHost" Margin="24" HorizontalAlignment="Center" VerticalAlignment="Top"/>
    </ScrollViewer>

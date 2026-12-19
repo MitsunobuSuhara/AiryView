@@ -395,6 +395,9 @@ public static class SelfTest
             var fileMenu = (WindowTitleBar)((DockPanel)window.Content).Children[0];
             Check(fileMenu.FilePrintItem?.IsEnabled == true, "TXTで印刷を有効にする");
             var editor = (TextBox)window.FindName("TextEditor");
+            double fontSize = editor.FontSize;
+            window.ZoomByWheel(120);
+            Check(editor.FontSize > fontSize && editor.Text == body, "TXTの表示倍率を上げても本文はそのまま");
             print = window.OpenTextPrintPreviewForTest();
             Check(print != null, "TXTの印刷で印刷プレビューを開く");
             if (print == null) return;
@@ -402,7 +405,7 @@ public static class SelfTest
             print.Show(); await print.RefreshAsync();
             Check(print.PlanForTest.Count >= 3, "長いTXTを複数ページへ割り付けてプレビューする");
             Check(print.PlanForTest.All(s => s.Settings.PaperSize.Kind == PaperKind.A4 && !s.Settings.Landscape
-                && s.Layout.Items.All(p => Near(p.Scale, 1))), "TXTは既定でA4縦・100%で印刷する");
+                && s.Layout.Items.All(p => Near(p.Scale, 1))), "画面を拡大したTXTも既定でA4縦・100%で印刷する");
             Check(((Button)print.FindName("PrintButton")).IsEnabled, "TXTのプレビュー完了後に印刷可能");
             var preview = (Canvas)print.FindName("Preview");
             Check(preview.Children.OfType<Image>().Any() && preview.Height > preview.Width, "TXTのページ画像を縦長の用紙に表示");

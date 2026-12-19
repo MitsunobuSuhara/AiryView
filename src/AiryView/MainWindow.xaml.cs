@@ -1069,10 +1069,15 @@ public partial class MainWindow : Window
         if (FindVisualChild<ScrollViewer>(MarkdownViewer) is not { } scroll || delta == 0) return;
         scroll.ScrollToVerticalOffset(scroll.VerticalOffset - Math.Sign(delta) * 180);
     }
-    private void MarkdownWheel(object s, MouseWheelEventArgs e)
+    private void TextWheel(object s, MouseWheelEventArgs e)
     {
-        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0) ZoomByWheel(e.Delta);
-        else ScrollMarkdownByWheel(e.Delta);
+        if ((Keyboard.Modifiers & ModifierKeys.Control) != 0)
+            ZoomByWheel(e.Delta);
+        else if (ReferenceEquals(s, MarkdownViewer))
+            ScrollMarkdownByWheel(e.Delta);
+        else
+            return;
+
         e.Handled = true;
     }
     private void ImageWheel(object s, MouseWheelEventArgs e)
