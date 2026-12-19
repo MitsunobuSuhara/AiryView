@@ -5,27 +5,14 @@ namespace AiryView;
 
 public partial class App : System.Windows.Application
 {
-    // 同じWindowsセッションでも別ユーザーの起動が互いのファイル転送を奪わないようにする。
-    private static readonly string InstanceOwner = System.Security.Principal.WindowsIdentity.GetCurrent().User?.Value
-        ?? throw new InvalidOperationException("Windowsユーザーを識別できませんでした。");
-    private static readonly string InstanceMutexName = "Local\\AiryView.SingleInstance.v2." + InstanceOwner;
-    private static readonly string InstancePipeName = "AiryView.OpenFiles.v2." + InstanceOwner;
     private Mutex? instanceMutex;
     [DllImport("user32.dll")] private static extern bool SetForegroundWindow(IntPtr window);
     [DllImport("user32.dll")] private static extern bool ShowWindow(IntPtr window, int command);
-    [DllImport("user32.dll")] private static extern bool AllowSetForegroundWindow(int processId);
-    private const int AllowAnyProcess = -1;
     private const int RestoreWindow = 9;
     private const int ShowWindowWithoutResize = 5;
     private CancellationTokenSource? pipeCancellation;
     protected override async void OnStartup(StartupEventArgs e)
     {
-        if (e.Args.Contains("--pdf-worker"))
-        {
-            ShutdownMode = ShutdownMode.OnExplicitShutdown;
-            try { Shutdown(PdfWorker.Run()); } catch { Shutdown(1); }
-            return;
-        }
         base.OnStartup(e);
         if (e.Args.Contains("--horizontal-scroll-test"))
         {
@@ -209,12 +196,11 @@ public partial class App : System.Windows.Application
             }
             return;
         }
-        string[] files = e.Args.Where(File.Exists).Select(System.IO.Path.GetFullPath).ToArray();
-        instanceMutex = new Mutex(true, InstanceMutexName, out bool firstInstance);
+        string[] files = FileLaunch.ExistingPaths(e.Args);
+        instanceMutex = new Mutex(true, FileLaunch.MutexName, out bool firstInstance);
         if (!firstInstance)
         {
-            AllowSetForegroundWindow(AllowAnyProcess);
-            if (!await ForwardFilesAsync(files)) MessageBox.Show("起動中のAiryViewへファイルを渡せませんでした。少し待ってから開き直してください。", "AiryView");
+            if (!await FileLaunch.ForwardFilesAsync(files)) MessageBox.Show("起動中のAiryViewへファイルを渡せませんでした。少し待ってから開き直してください。", "AiryView");
             instanceMutex.Dispose(); instanceMutex = null; Shutdown(0); return;
         }
         var window = new MainWindow(showWelcome: files.Length == 0);
@@ -225,26 +211,6 @@ public partial class App : System.Windows.Application
         if (files.Length > 0) await window.ShowFilesAsync(files);
         else window.Show();
     }
-    private static async Task<bool> ForwardFilesAsync(string[] files)
-    {
-        for (int attempt = 0; attempt < 20; attempt++)
-        {
-            try
-            {
-                using var pipe = new System.IO.Pipes.NamedPipeClientStream(".", InstancePipeName, System.IO.Pipes.PipeDirection.Out, System.IO.Pipes.PipeOptions.Asynchronous);
-                await pipe.ConnectAsync(150);
-                using var writer = new BinaryWriter(pipe, System.Text.Encoding.UTF8, leaveOpen: true);
-                writer.Write(files.Length);
-                foreach (string file in files) writer.Write(file);
-                writer.Flush(); await pipe.FlushAsync(); return true;
-            }
-            catch (TimeoutException) { await Task.Delay(100); }
-            catch (IOException) { await Task.Delay(100); }
-            catch (UnauthorizedAccessException) { await Task.Delay(100); }
-        }
-        return false;
-    }
-
     internal static void BringWindowToFront(Window window)
     {
         bool minimized = window.WindowState == WindowState.Minimized;
@@ -258,7 +224,7 @@ public partial class App : System.Windows.Application
         window.Focus();
     }
     internal static Task StartFileListener(MainWindow window, CancellationToken cancellationToken, string? pipeName = null) =>
-        Task.Run(() => ListenForFilesAsync(window, cancellationToken, pipeName ?? InstancePipeName));
+        Task.Run(() => ListenForFilesAsync(window, cancellationToken, pipeName ?? FileLaunch.PipeName));
 
     private static async Task ListenForFilesAsync(MainWindow window, CancellationToken cancellationToken, string pipeName)
     {

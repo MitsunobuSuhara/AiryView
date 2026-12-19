@@ -245,12 +245,8 @@ public static class SelfTest
                 await pipeWindow.OpenPathsAsync(new[] { png }).WaitAsync(TimeSpan.FromSeconds(3));
                 Check(pipeWindow.CurrentPathForTest == png, "外部起動の送信待ち中もUIでファイルを開ける");
             }
-            using (var next = new System.IO.Pipes.NamedPipeClientStream(".", pipeName, System.IO.Pipes.PipeDirection.Out, System.IO.Pipes.PipeOptions.Asynchronous))
-            {
-                await next.ConnectAsync(3000);
-                using var writer = new BinaryWriter(next, Encoding.UTF8, leaveOpen: true);
-                writer.Write(1); writer.Write(pdf); writer.Flush();
-            }
+            Check(await FileLaunch.ForwardFilesAsync([pdf], pipeName: pipeName),
+                "途中で切れた送信の後に通常の外部起動クライアントで送信");
             var watch = Stopwatch.StartNew();
             while (pipeWindow.CurrentPathForTest != pdf && watch.ElapsedMilliseconds < 3000) await Task.Delay(20);
             Check(pipeWindow.CurrentPathForTest == pdf, "途中で切れた送信の次の外部起動を受信");
