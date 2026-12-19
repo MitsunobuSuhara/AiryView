@@ -37,8 +37,13 @@ internal static class PdfWorker
                             case "size": var size=document.SizeMm(index); result=new[]{size.Width,size.Height}; break;
                             case "loadedSize": var loaded=document.LoadedSizeMmForTest(index); result=new[]{loaded.Width,loaded.Height}; break;
                             case "render":
-                                var bitmap=document.Render(index,q.GetProperty("width").GetInt32(),q.GetProperty("height").GetInt32(),q.GetProperty("lcdText").GetBoolean());
-                                byte[] pixels=new byte[checked(bitmap.PixelWidth*bitmap.PixelHeight*4)]; bitmap.CopyPixels(pixels,bitmap.PixelWidth*4,0); result=pixels; break;
+                                byte[] pixels = document.RenderPixels(index, q.GetProperty("width").GetInt32(),
+                                    q.GetProperty("height").GetInt32(), q.GetProperty("lcdText").GetBoolean());
+                                // 大きな画像をBase64に変換せず、成功応答の直後にBgr32で送る。
+                                WriteFrame(output, JsonSerializer.SerializeToUtf8Bytes(new { ok = true, result = pixels.Length }));
+                                output.Write(pixels);
+                                output.Flush();
+                                continue;
                             case "text": result=document.PageText(index); break;
                             case "characters": result=document.TextCharacters(index).Select(c=>new { code=(int)c.Character,box=c.RelativeBox.IsEmpty ? null : new[]{c.RelativeBox.X,c.RelativeBox.Y,c.RelativeBox.Width,c.RelativeBox.Height} }).ToArray(); break;
                             case "link": result=document.InternalLinkPageAt(index,new Point(q.GetProperty("x").GetDouble(),q.GetProperty("y").GetDouble())); break;

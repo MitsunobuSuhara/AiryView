@@ -157,8 +157,24 @@ public partial class MainWindow : Window
     private static readonly string[] ImageExtensions = [".jpg", ".jpeg", ".png", ".tif", ".tiff", ".bmp", ".gif", ".ico", ".webp", ".svg"];
 
     public MainWindow() : this(showWelcome: true) { }
-    internal MainWindow(bool showWelcome)
+    private Task<PdfDocument>? initialPdf;
+    private readonly string? initialPdfPath;
+
+    internal MainWindow(bool showWelcome, string? initialPath = null)
     {
+        // 最初のPDFだけ、画面を組み立てている間に隔離プロセスで開く。
+        if (string.Equals(System.IO.Path.GetExtension(initialPath), ".pdf", StringComparison.OrdinalIgnoreCase))
+        {
+            initialPdfPath = System.IO.Path.GetFullPath(initialPath!);
+            initialPdf = Task.Run(() => new PdfDocument(initialPdfPath));
+            Closed += async (_, _) =>
+            {
+                if (initialPdf is not { } unused) return;
+                initialPdf = null;
+                await ((Task)unused).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                if (unused.IsCompletedSuccessfully) unused.Result.Dispose();
+            };
+        }
         InitializeComponent();
         Title = $"AiryView {typeof(App).Assembly.GetName().Version!.ToString(3)}";
         InitializeTokenCounter();
@@ -391,7 +407,16 @@ public partial class MainWindow : Window
         string? password = null;
         while (true)
         {
-            try { doc = await Task.Run(() => new PdfDocument(path, password)); break; }
+            try
+            {
+                if (initialPdf is { } loading && string.Equals(path, initialPdfPath, StringComparison.OrdinalIgnoreCase))
+                {
+                    initialPdf = null;
+                    doc = await loading;
+                }
+                else doc = await Task.Run(() => new PdfDocument(path, password));
+                break;
+            }
             catch (PdfPasswordException)
             {
                 if (windowClosed) return;

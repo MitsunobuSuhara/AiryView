@@ -203,7 +203,7 @@ public partial class App : System.Windows.Application
             if (!await FileLaunch.ForwardFilesAsync(files)) MessageBox.Show("起動中のAiryViewへファイルを渡せませんでした。少し待ってから開き直してください。", "AiryView");
             instanceMutex.Dispose(); instanceMutex = null; Shutdown(0); return;
         }
-        var window = new MainWindow(showWelcome: files.Length == 0);
+        var window = new MainWindow(showWelcome: files.Length == 0, initialPath: files.FirstOrDefault());
         MainWindow = window;
         pipeCancellation = new CancellationTokenSource();
         _ = StartFileListener(window, pipeCancellation.Token);

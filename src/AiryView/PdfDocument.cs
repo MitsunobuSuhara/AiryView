@@ -41,7 +41,7 @@ public sealed class PdfDocument : IDisposable, IPrintSource
         }
         catch { sandbox.Dispose(); throw; }
     }
-    private JsonElement Call(object request, int seconds = 60)
+    private JsonElement Call(object request, int seconds = 60, byte[]? pixels = null)
     {
         lock (gate)
         {
@@ -57,7 +57,17 @@ public sealed class PdfDocument : IDisposable, IPrintSource
                     if (response.RootElement.TryGetProperty("password", out var pw) && pw.GetBoolean()) throw new PdfPasswordException();
                     throw new IOException(response.RootElement.GetProperty("error").GetString());
                 }
-                return response.RootElement.GetProperty("result").Clone();
+                var result = response.RootElement.GetProperty("result");
+                if (pixels != null)
+                {
+                    if (result.ValueKind != JsonValueKind.Number || !result.TryGetInt32(out int length) || length != pixels.Length)
+                    {
+                        sandbox.Kill();
+                        throw new IOException("PDF描画応答のサイズが不正です。");
+                    }
+                    sandbox.Output.ReadExactly(pixels);
+                }
+                return result.Clone();
             }
             catch (Exception ex) when (ex is EndOfStreamException or JsonException)
             { sandbox.Kill(); throw new IOException("PDFの隔離処理が終了しました。ファイルが不正、または処理上限を超えた可能性があります。", ex); }
@@ -73,8 +83,8 @@ public sealed class PdfDocument : IDisposable, IPrintSource
     public BitmapSource Render(int index,int width,int height,bool lcdText=false)
     {
         CheckPage(index); if(width<=0 || height<=0 || (long)width*height>24_000_000) throw new ArgumentOutOfRangeException(nameof(width));
-        var r=Call(new { op="render",index,width,height,lcdText }); byte[] pixels=r.GetBytesFromBase64();
-        if(pixels.Length!=checked(width*height*4)) throw new IOException("PDF描画応答のサイズが不正です。");
+        var pixels = new byte[checked(width * height * 4)];
+        Call(new { op = "render", index, width, height, lcdText }, pixels: pixels);
         var image=BitmapSource.Create(width,height,96,96,PixelFormats.Bgr32,null,pixels,width*4); image.Freeze(); return image;
     }
     public void DrawToPrinter(IntPtr dc,int index,int x,int y,int width,int height)

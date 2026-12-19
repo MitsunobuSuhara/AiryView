@@ -110,7 +110,7 @@ public static class SelfTest
         foreach (string path in new[] { pdf, png, jpg, txt, md })
         foreach (WindowState state in new[] { WindowState.Normal, WindowState.Maximized })
         {
-            var launch = new MainWindow(showWelcome: false) { Width = 1000, Height = 760, WindowState = state };
+            var launch = new MainWindow(showWelcome: false, initialPath: path) { Width = 1000, Height = 760, WindowState = state };
             bool visibleWithContent = false;
             launch.IsVisibleChanged += (_, _) =>
             {
@@ -207,6 +207,17 @@ public static class SelfTest
                 }
             }
             finally { window.Close(); }
+        }
+        using (var rendered = new PdfDocument(pdf))
+        {
+            var first = rendered.Render(0, 371, 509);
+            var repeated = rendered.Render(0, 371, 509);
+            byte[] firstPixels = new byte[371 * 509 * 4];
+            byte[] repeatedPixels = new byte[firstPixels.Length];
+            first.CopyPixels(firstPixels, 371 * 4, 0);
+            repeated.CopyPixels(repeatedPixels, 371 * 4, 0);
+            Check(firstPixels.SequenceEqual(repeatedPixels) && firstPixels.Any(value => value < 128)
+                && rendered.SizeMm(0).Width > 0, "PDF画像の連続転送後も画素と次の応答を正しく受け取る");
         }
         var slowWindow = new MainWindow { RecentHistory = new RecentFileHistory(_ => System.Threading.Thread.Sleep(1500)) };
         try

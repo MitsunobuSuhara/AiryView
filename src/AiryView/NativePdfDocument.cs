@@ -101,7 +101,7 @@ internal sealed partial class NativePdfDocument : IDisposable
     internal Size LoadedSizeMmForTest(int index) => WithPage(index, page =>
         new Size(Native.FPDF_GetPageWidthF(page) * 25.4 / 72, Native.FPDF_GetPageHeightF(page) * 25.4 / 72));
 
-    public BitmapSource Render(int index, int width, int height, bool lcdText = false) => WithPage(index, page =>
+    public byte[] RenderPixels(int index, int width, int height, bool lcdText = false) => WithPage(index, page =>
     {
         if (width <= 0 || height <= 0 || (long)width * height > 24_000_000) throw new ArgumentOutOfRangeException(nameof(width));
         IntPtr bitmap = Native.FPDFBitmap_Create(width, height, 0);
@@ -113,11 +113,10 @@ internal sealed partial class NativePdfDocument : IDisposable
             Native.FPDF_RenderPageBitmap(bitmap, page, 0, 0, width, height, 0, flags);
             if (formHandle != IntPtr.Zero) Native.FPDF_FFLDraw(formHandle, bitmap, page, 0, 0, width, height, 0, flags);
             int stride = Native.FPDFBitmap_GetStride(bitmap);
-            // ネイティブバッファ解放前にWPF側へコピーする。
-            var image = BitmapSource.Create(width, height, 96, 96, PixelFormats.Bgr32, null,
-                Native.FPDFBitmap_GetBuffer(bitmap), stride * height, stride);
-            image.Freeze();
-            return image;
+            if (stride != width * 4) throw new IOException("PDF描画の行幅が不正です。");
+            var pixels = new byte[checked(stride * height)];
+            Marshal.Copy(Native.FPDFBitmap_GetBuffer(bitmap), pixels, 0, pixels.Length);
+            return pixels;
         }
         finally { Native.FPDFBitmap_Destroy(bitmap); }
     });
