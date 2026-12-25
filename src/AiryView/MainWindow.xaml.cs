@@ -178,6 +178,7 @@ public partial class MainWindow : Window
         InitializeComponent();
         Title = $"AiryView {typeof(App).Assembly.GetName().Version!.ToString(3)}";
         InitializeTokenCounter();
+        InitializeTabDrag();
         toolTips = new ToolTipGuard(this);
         titleBar = WindowTitleBar.Install(this, (DockPanel)Content);
         titleBar.AddFileMenu(() => OpenClick(this, new RoutedEventArgs()), () => PrintClick(this, new RoutedEventArgs()));
@@ -188,7 +189,7 @@ public partial class MainWindow : Window
             ThemeManager.UpdateWindowDarkAttribute(this, theme == AppTheme.Modern);
         };
         ThemeManager.ThemeChanged += themeHandler;
-        Closed += (_, _) => { windowClosed = true; ThemeManager.ThemeChanged -= themeHandler; svgTimer.Stop(); zoomTimer.Stop(); ++svgRequestVersion; ++renderVersion; };
+        Closed += (_, _) => { windowClosed = true; EndTabDrag(); ThemeManager.ThemeChanged -= themeHandler; svgTimer.Stop(); zoomTimer.Stop(); ++svgRequestVersion; ++renderVersion; };
         UpdateWelcome();
         Loaded += (_, _) => { CompleteInitialImageFit(); QueueInitialDisplay(); };
         StateChanged += (_, _) => { if (WindowState != WindowState.Minimized) QueueInitialDisplay(); };

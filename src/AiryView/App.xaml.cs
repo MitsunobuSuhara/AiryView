@@ -97,6 +97,14 @@ public partial class App : System.Windows.Application
             catch (Exception ex) { Directory.CreateDirectory("artifacts"); File.WriteAllText("artifacts/text-file-test-failure.txt", ex.ToString()); Shutdown(1); }
             return;
         }
+        if (e.Args.Contains("--tab-drag-test"))
+        {
+            ShutdownMode = ShutdownMode.OnExplicitShutdown;
+            AiryView.MainWindow.SuppressRecentFilesForTest = true;
+            try { await TabDragTests.RunAsync(); Shutdown(0); }
+            catch (Exception ex) { Directory.CreateDirectory("artifacts"); File.WriteAllText("artifacts/test-failure.txt", ex.ToString()); Shutdown(1); }
+            return;
+        }
         if (e.Args.Contains("--dialog-test"))
         {
             ShutdownMode = ShutdownMode.OnExplicitShutdown;
