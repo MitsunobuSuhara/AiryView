@@ -63,17 +63,32 @@ internal static class TabDragTests
             Check(Order() == "ABCD", "開いた順に並ぶ");
             var d = Tab('D');
             editor.Text = "未保存の編集"; editor.CaretIndex = 3;
-            window.DragTabTo(d, 1); 
+            window.DragTabTo(d, 0);
             Check(Order() == "DABC" && tabs.SelectedItem == d, "末尾のタブを先頭へ移しても選択を保つ");
             Check(editor.Text == "未保存の編集" && editor.CaretIndex == 3, "並べ替えで未保存の内容と編集位置を保つ");
             window.DragTabTo(d, tabs.ActualWidth);
             Check(Order() == "ABCD", "先頭のタブを末尾へ戻す");
 
-            var end = Center(Tab('C')); end.X = Tab('C').TranslatePoint(new Point(Tab('C').ActualWidth - 4, 0), window).X;
-            await Drag(Center(Tab('A')), end); 
-            Check(Order() == "BCAD" && Tab('A').Opacity < 1, "マウスでつかんだタブがドラッグ中に移動する");
+            var end = Center(Tab('C'));
+            await Drag(Center(Tab('A')), end);
+            var a = Tab('A');
+            Check(Order() == "BCAD", $"マウスでつかんだタブがドラッグ中に移動する（{Order()}）");
+            double width = a.ActualWidth;
+            await Task.Delay(200);
+            Check(Math.Abs(Mouse.GetPosition(a).X - 18) < 2, "つかんだ位置のままタブがマウスに付いて動く");
+            var chrome = (Border)a.Template.FindName("Chrome", a);
+            Check(a.Effect != null && Panel.GetZIndex(a) > 0 && chrome.BorderBrush == window.FindResource("AiryAccent") && tabs.Cursor == Cursors.SizeWE, "ドラッグ中のタブを影・強調色の枠・左右矢印で示す");
+            var normalTheme = ThemeManager.CurrentTheme;
+            foreach (var theme in new[] { AppTheme.Modern, AppTheme.Classic })
+            {
+                ThemeManager.Apply(theme, window); await Settle(window);
+                Save(window, $"artifacts/tab-drag-tests/dragging-{theme}.png");
+            }
+            ThemeManager.Apply(normalTheme, window); await Settle(window);
             await Release();
-            Check(Order() == "BCAD" && Tab('A').Opacity == 1 && !tabs.IsMouseCaptured, "離した位置で並び順が決まる");
+            Check(Order() == "BCAD" && !tabs.IsMouseCaptured, "離した位置で並び順が決まる");
+            await Task.Delay(200);
+            Check(a.Effect == null && Panel.GetZIndex(a) == 0 && chrome.BorderThickness.Left == 1 && tabs.Cursor == null && Math.Abs(a.ActualWidth - width) < 0.5 && a.RenderTransform.Value.IsIdentity, "離すと見た目が元に戻る");
             Check(tabs.SelectedItem == Tab('A') && editor.Text == "Aの本文", "移動したタブの内容を表示する");
             await Drag(Center(Tab('D')), Center(Tab('B')) + new Vector(-10, 200)); await Release();
             Check(Order() == "DBCA" && editor.Text == "未保存の編集", "左へドラッグし、タブ列の外へ下がっても続けられる");
@@ -103,7 +118,7 @@ internal static class TabDragTests
             var viewer = (ScrollViewer)window.FindName("Viewer");
             viewer.ScrollToVerticalOffset(120); await Task.Delay(400); await Settle(window);
             int renders = window.PdfRenderCountForTest; double offset = viewer.VerticalOffset;
-            window.DragTabTo(pdf, 1); await Task.Delay(400); await Settle(window);
+            window.DragTabTo(pdf, 0); await Task.Delay(400); await Settle(window);
             Check(tabs.Items.IndexOf(pdf) == 0 && tabs.SelectedItem == pdf, "PDFのタブを先頭へ移しても表示を保つ");
             Check(offset > 0 && viewer.VerticalOffset == offset && window.PdfRenderCountForTest == renders, "PDFの読む位置を保ち、ページを描き直さない");
         }
@@ -120,6 +135,14 @@ internal static class TabDragTests
             }
             window.Close();
         }
+    }
+
+    private static void Save(Window window, string path)
+    {
+        var image = new RenderTargetBitmap((int)window.ActualWidth * 2, (int)window.ActualHeight * 2, 192, 192, PixelFormats.Pbgra32);
+        image.Render(window);
+        var encoder = new PngBitmapEncoder(); encoder.Frames.Add(BitmapFrame.Create(new CroppedBitmap(image, new Int32Rect(0, 0, image.PixelWidth, Math.Min(400, image.PixelHeight)))));
+        using var stream = File.Create(path); encoder.Save(stream);
     }
 
     private static async Task Settle(Window window)
